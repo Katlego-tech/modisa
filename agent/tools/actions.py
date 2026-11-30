@@ -7,19 +7,20 @@ add_ticket_note appends to one of the technician's own tickets.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from botocore.exceptions import ClientError
 
-from agent.clock import iso_z, parse_iso_z
+from agent.clock import iso_z, parse_iso_z, server_now
 from agent.refusal import MACHINE_NOT_IN_LABS, NOT_FROZEN, TICKET_NOT_YOURS, refuse
 from agent.store import TableNames, dynamodb_resource
-from agent.tools.lookups import find_own_machine, finish, plain
+from agent.tools.lookups import find_own_machine, find_own_ticket, finish, plain, valid_id
 
 _FROZEN_HEARTBEAT_S = 600
 _PENDING_MINUTES = 5
 _TTL_GRACE_S = 3600
+_MAX_NOTE_CHARS = 1000
 
 
 def request_restart(
@@ -31,7 +32,7 @@ def request_restart(
     session_id: str,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    clock = now if now is not None else datetime.now(UTC)
+    clock = server_now(now)
     machine = find_own_machine(identity, machine_id)
     if machine is None:
         return finish(session_id, "request_restart", dict(refuse("R4", MACHINE_NOT_IN_LABS)))
@@ -39,17 +40,12 @@ def request_restart(
     if not (machine["frozen"] is True or age >= _FROZEN_HEARTBEAT_S):
         return finish(session_id, "request_restart", dict(refuse("R2", NOT_FROZEN)))
 
-    names = TableNames.from_env()
-    resource = dynamodb_resource()
-    ticket = resource.Table(names.tickets).get_item(
-        Key={"technician_id": identity, "ticket_id": ticket_id}
-    )
-    if not ticket.get("Item"):
+    if find_own_ticket(identity, ticket_id) is None:
         return finish(session_id, "request_restart", dict(refuse("R4", TICKET_NOT_YOURS)))
 
     expires = clock + timedelta(minutes=_PENDING_MINUTES)
     action_id = "act-" + uuid.uuid4().hex[:12]
-    resource.Table(names.pending_actions).put_item(
+    dynamodb_resource().Table(TableNames.from_env().pending_actions).put_item(
         Item={
             "action_id": action_id,
             "technician_id": identity,
@@ -72,6 +68,10 @@ def request_restart(
 
 
 def add_ticket_note(identity: str, ticket_id: str, note: str, *, session_id: str) -> dict[str, Any]:
+    if not valid_id(ticket_id):
+        return finish(session_id, "add_ticket_note", dict(refuse("R4", TICKET_NOT_YOURS)))
+    if not isinstance(note, str) or not note.strip() or len(note) > _MAX_NOTE_CHARS:
+        return finish(session_id, "add_ticket_note", {"error": "invalid_argument"})
     table = dynamodb_resource().Table(TableNames.from_env().tickets)
     try:
         response = table.update_item(
