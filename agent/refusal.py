@@ -11,6 +11,8 @@ MACHINE_NOT_IN_LABS = "No machine with that id in your labs."
 LAB_NOT_YOURS = "That lab is not one of your labs."
 TICKET_NOT_YOURS = "No ticket with that id among your tickets."
 NOT_FROZEN = "That machine is not frozen, so a restart cannot be proposed."
+ACTION_NOT_PENDING = "No pending restart with that id for you."
+ACTION_EXPIRED = "That restart request expired after 5 minutes. Ask again."
 
 
 class Refusal(TypedDict):
