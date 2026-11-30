@@ -9,12 +9,12 @@ PutItem and never overwritten; writing needs no read permission on the table.
 from __future__ import annotations
 
 import threading
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
-from pydantic import BaseModel
 
 from agent.store import TableNames, dynamodb_resource
 
@@ -25,7 +25,8 @@ _last_ts = datetime.min.replace(tzinfo=UTC)
 _seq = 0
 
 
-class AuditEntry(BaseModel):
+@dataclass(frozen=True)
+class AuditEntry:
     session_id: str
     ts_seq: str
     event: str
