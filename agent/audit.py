@@ -2,8 +2,9 @@
 
 Rows live in the AuditLog table, partition `session_id`, sort key `ts#seq`. The sort key is a
 fixed-width UTC timestamp with microseconds, then a process sequence number, so it is strictly
-increasing for the writes one process makes in a session. A row is written with a conditional
-PutItem and never overwritten; writing needs no read permission on the table.
+increasing for the writes one process makes in a session. Across processes (separate Lambda
+containers) the order follows their clocks, which is approximate. A row is written with a
+conditional PutItem and never overwritten; writing needs no read permission on the table.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ SORT_KEY = "ts#seq"
 _lock = threading.Lock()
 _last_ts = datetime.min.replace(tzinfo=UTC)
 _seq = 0
+_MAX_ATTEMPTS = 5
 
 
 @dataclass(frozen=True)
@@ -50,13 +52,13 @@ def _next_sort_key() -> str:
         _last_ts = max(datetime.now(UTC), _last_ts)
         _seq += 1
         ts = _last_ts.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        return f"{ts}#{_seq:06d}"
+        return f"{ts}#{_seq:012d}"
 
 
 def write(session_id: str, event: str, tool: str, rule: str | None, outcome: str) -> AuditEntry:
     """Append one row. `rule` is the rule id on a refusal, else None."""
     table = _table()
-    while True:
+    for _attempt in range(_MAX_ATTEMPTS):
         entry = AuditEntry(
             session_id=session_id,
             ts_seq=_next_sort_key(),
@@ -85,6 +87,7 @@ def write(session_id: str, event: str, tool: str, rule: str | None, outcome: str
                 continue
             raise
         return entry
+    raise RuntimeError("audit row could not be written: sort key collided on every attempt")
 
 
 def read(session_id: str) -> list[AuditEntry]:
