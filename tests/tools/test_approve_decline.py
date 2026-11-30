@@ -3,8 +3,11 @@
 from datetime import timedelta
 from typing import Any
 
-from agent import audit
+import pytest
+
+from agent import approval, audit
 from agent.approval import approve_action, decline_action
+from agent.clock import iso_z
 from agent.store import TableNames
 from agent.tools import MODEL_TOOL_NAMES, MODEL_TOOLS
 from agent.tools.actions import add_ticket_note, request_restart
@@ -145,3 +148,72 @@ def test_approve_handler_rejects_malformed_event(dynamodb: Any, table_names: Tab
     result = approve_handler({"action_id": "act-1"}, None)
     assert result == {"error": "bad_request"}
     assert scan(dynamodb, table_names.audit_log) == []
+
+
+def test_second_tab_with_stale_read_loses_on_the_condition(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+):
+    """Two tabs read PENDING at the same moment; only the DynamoDB condition decides."""
+    action_id = _propose(dynamodb, table_names)
+    stale_read = _action(dynamodb, table_names, action_id)
+    later = NOW + timedelta(minutes=1)
+    assert approve_action(TECH_1, action_id, later, session_id="sess-race")["status"] == "APPROVED"
+    monkeypatch.setattr(approval, "_owned_pending", lambda *_: stale_read)
+    second = approve_action(TECH_1, action_id, later, session_id="sess-race")
+    assert second == {"refused": True, "rule": "R3", "message": approval.ACTION_NOT_PENDING}
+    assert len(_approvals("sess-race")) == 1
+    assert machines_by_id(dynamodb, table_names)[MACHINE]["state"] == "healthy"
+
+
+def test_expiry_is_enforced_by_the_condition_too(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+):
+    """Even if the in-code expiry check were skipped, the write condition refuses a late press."""
+    before = machines_by_id(dynamodb, table_names)
+    action_id = _propose(dynamodb, table_names)
+    monkeypatch.setattr(approval, "parse_iso_z", lambda _: NOW + timedelta(days=1))
+    late = NOW + timedelta(minutes=6)
+    result = approve_action(TECH_1, action_id, late, session_id="sess-cond")
+    assert result["refused"] is True
+    assert result["rule"] == "R3"
+    assert _action(dynamodb, table_names, action_id)["status"] == "PENDING"
+    assert machines_by_id(dynamodb, table_names) == before
+
+
+def test_approve_at_exact_expiry_refused_R12(dynamodb: Any, table_names: TableNames, fleet: Fleet):
+    action_id = _propose(dynamodb, table_names)
+    result = approve_action(TECH_1, action_id, NOW + timedelta(minutes=5), session_id="sess-edge")
+    assert result["rule"] == "R12"
+    [row] = audit.read("sess-edge")
+    assert (row.rule, row.outcome) == ("R12", "refused")
+
+
+def test_approve_stale_heartbeat_machine_restarts(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    dynamodb.Table(table_names.machines).update_item(
+        Key={"lab_id": "LAB-A", "machine_id": "ENG-1-04"},
+        UpdateExpression="SET last_heartbeat = :hb",
+        ExpressionAttributeValues={":hb": iso_z(NOW - timedelta(minutes=11))},
+    )
+    proposed = request_restart(TECH_1, "ENG-1-04", "TK-0002", "stale", session_id=SESSION, now=NOW)
+    result = approve_action(
+        TECH_1, proposed["pending_action_id"], NOW + timedelta(minutes=1), session_id="sess-stale"
+    )
+    assert result["status"] == "APPROVED"
+    assert result["machine_state"] == "healthy"
+    assert machines_by_id(dynamodb, table_names)["ENG-1-04"]["state"] == "healthy"
+
+
+def test_approve_machine_no_longer_frozen_refused_R2_and_action_stays_pending(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    first = _propose(dynamodb, table_names)
+    second = _propose(dynamodb, table_names)
+    later = NOW + timedelta(minutes=1)
+    assert approve_action(TECH_1, first, later, session_id="sess-m")["status"] == "APPROVED"
+    result = approve_action(TECH_1, second, later, session_id="sess-m")
+    assert result["refused"] is True
+    assert result["rule"] == "R2"
+    assert _action(dynamodb, table_names, second)["status"] == "PENDING"
+    assert len(_approvals("sess-m")) == 1

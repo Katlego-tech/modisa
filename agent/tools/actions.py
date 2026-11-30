@@ -17,7 +17,7 @@ from agent.refusal import MACHINE_NOT_IN_LABS, NOT_FROZEN, TICKET_NOT_YOURS, ref
 from agent.store import TableNames, dynamodb_resource
 from agent.tools.lookups import find_own_machine, find_own_ticket, finish, plain, valid_id
 
-_FROZEN_HEARTBEAT_S = 600
+FROZEN_HEARTBEAT_S = 600
 _PENDING_MINUTES = 5
 _TTL_GRACE_S = 3600
 _MAX_NOTE_CHARS = 1000
@@ -37,7 +37,7 @@ def request_restart(
     if machine is None:
         return finish(session_id, "request_restart", dict(refuse("R4", MACHINE_NOT_IN_LABS)))
     age = (clock - parse_iso_z(machine["last_heartbeat"])).total_seconds()
-    if not (machine["frozen"] is True or age >= _FROZEN_HEARTBEAT_S):
+    if not (machine["frozen"] is True or age >= FROZEN_HEARTBEAT_S):
         return finish(session_id, "request_restart", dict(refuse("R2", NOT_FROZEN)))
 
     if find_own_ticket(identity, ticket_id) is None:
