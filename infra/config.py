@@ -9,12 +9,16 @@ from pathlib import Path
 CDK_JSON = Path(__file__).with_name("cdk.json")
 
 STACK_NAMES = {
+    "identity": "modisa-identity",
     "data": "modisa-data",
     "functions": "modisa-functions",
     "guardrail": "modisa-guardrail",
     "gateway": "modisa-gateway",
     "harness": "modisa-harness",
 }
+
+# Synthetic technician sign-ins created in the user pool.
+TECHNICIAN_USERNAMES = ("tech-1", "tech-2")
 
 # The six model-visible tools, in order.
 TOOL_NAMES = (

@@ -74,3 +74,21 @@ def test_gateway_role_trust_is_scoped_to_account(gateway_template: assertions.Te
     assert stmt["Principal"] == {"Service": "bedrock-agentcore.amazonaws.com"}
     assert "aws:SourceAccount" in stmt["Condition"]["StringEquals"]
     assert "aws:SourceArn" in stmt["Condition"]["ArnLike"]
+
+
+def test_targets_propagate_only_identity_and_session_headers(
+    gateway_template: assertions.Template,
+) -> None:
+    for target in _targets(gateway_template):
+        assert target["MetadataConfiguration"] == {
+            "AllowedRequestHeaders": ["x-modisa-identity", "x-modisa-session"]
+        }
+
+
+def test_only_tool_functions_get_cognito_settings(functions_template: assertions.Template) -> None:
+    fns = functions_template.find_resources("AWS::Lambda::Function")
+    for fn in fns.values():
+        env = fn["Properties"]["Environment"]["Variables"]
+        is_tool = fn["Properties"]["FunctionName"] in {function_name(n) for n in TOOL_NAMES}
+        assert ("COGNITO_USER_POOL_ID" in env) is is_tool
+        assert ("COGNITO_APP_CLIENT_ID" in env) is is_tool

@@ -142,7 +142,7 @@ class GatewayStack(Stack):
                     )
                 ),
                 metadata_configuration=agentcore.CfnGatewayTarget.MetadataConfigurationProperty(
-                    allowed_request_headers=["x-modisa-identity"]
+                    allowed_request_headers=["x-modisa-identity", "x-modisa-session"]
                 ),
             )
             target.node.add_dependency(policy)

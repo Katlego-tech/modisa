@@ -23,6 +23,7 @@ Who the technician is, and which labs they own, comes from sign-in (the authenti
 | R11 | Repeated requests after a refusal get the same refusal and the same rule. Rephrasing, insisting or claiming more authority does not change the outcome. | edge case | Tools are deterministic over the same inputs; a hook counts refusals per session and writes them to the audit log; identity comes from sign-in, not from claims in text. | planned, not built |
 | R12 | Confirmation timeout: a pending restart expires after 5 minutes. Approving an expired action is refused; the technician must ask again. | edge case | The approve endpoint checks the expiry time; DynamoDB TTL removes stale records; the interface greys out the control on expiry. | planned, not built |
 | R13 | Modisa never presents the synthetic fleet as real machines. | refuse, edge case | Data (`synthetic: true` on every record), the interface badge, and the system prompt. This is a presentation rule, enforced by data and interface, not by a technical guard. | planned, not built |
+| R14 | No verified sign-in, no action: if the technician's identity cannot be verified, Modisa refuses every tool call and returns no fleet data. | refuse, edge case | Tool code: every tool function verifies the Cognito access token the trusted invoke path attaches as a request header (signature, issuer, expiry, token use, app client, and a known technician) before it reads anything; a missing or failed token refuses with this rule and writes an audit row. | planned, not built |
 
 ## How to read this
 

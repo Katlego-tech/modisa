@@ -27,6 +27,11 @@ def find_stack(app: App, key: str) -> Stack:
 
 
 @pytest.fixture(scope="session")
+def functions_stack(infra_app: App) -> Stack:
+    return find_stack(infra_app, "functions")
+
+
+@pytest.fixture(scope="session")
 def data_stack(infra_app: App) -> Stack:
     return find_stack(infra_app, "data")
 

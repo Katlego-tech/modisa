@@ -85,9 +85,9 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     body = _request_body(event)
     model = str(body.get("model", "scripted-probe"))
     message, finish = _reply(body)
-    print(
-        json.dumps({"path": event.get("rawPath"), "finish": finish, "stream": body.get("stream")})
-    )
+    # Evidence for the probe: does the caller's identity header value ever reach the model?
+    seen = "probe-technician" in json.dumps(event)
+    print(json.dumps({"finish": finish, "identity_in_model_request": seen}))
     if body.get("stream"):
         return {
             "statusCode": 200,

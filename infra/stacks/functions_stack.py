@@ -35,8 +35,16 @@ GET, QUERY, PUT, UPDATE, DELETE = (
 AUDIT: Grant = ("Allow", (PUT,), ("audit_log",))
 
 GRANTS: dict[str, tuple[Grant, ...]] = {
-    "list_my_tickets": (("Allow", (QUERY,), ("tickets",)), AUDIT),
-    "get_ticket": (("Allow", (GET,), ("tickets",)), AUDIT),
+    "list_my_tickets": (
+        ("Allow", (QUERY,), ("tickets",)),
+        ("Allow", (GET,), ("technicians",)),
+        AUDIT,
+    ),
+    "get_ticket": (
+        ("Allow", (GET,), ("tickets",)),
+        ("Allow", (GET,), ("technicians",)),
+        AUDIT,
+    ),
     "list_lab_machines": (
         ("Allow", (QUERY,), ("machines",)),
         ("Allow", (GET,), ("technicians",)),
@@ -48,7 +56,11 @@ GRANTS: dict[str, tuple[Grant, ...]] = {
         ("Allow", (PUT,), ("pending_actions", "audit_log")),
         ("Deny", (PUT, UPDATE, DELETE), ("machines",)),
     ),
-    "add_ticket_note": (("Allow", (UPDATE,), ("tickets",)), AUDIT),
+    "add_ticket_note": (
+        ("Allow", (UPDATE,), ("tickets",)),
+        ("Allow", (GET,), ("technicians",)),
+        AUDIT,
+    ),
     "approve": (
         ("Allow", (GET,), ("technicians",)),
         ("Allow", (GET, UPDATE), ("pending_actions",)),
@@ -70,11 +82,19 @@ class FunctionsStack(Stack):
         construct_id: str,
         *,
         tables: dict[str, dynamodb.Table],
+        user_pool_id: str,
+        app_client_id: str,
         **kwargs: Any,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
         code = function_code()
         env = {ENV_VARS[key]: table.table_name for key, table in tables.items()}
+        # Only the six tool functions verify a sign-in token; approve and decline do not.
+        tool_env = {
+            **env,
+            "COGNITO_USER_POOL_ID": user_pool_id,
+            "COGNITO_APP_CLIENT_ID": app_client_id,
+        }
         self.functions: dict[str, lambda_.Function] = {}
         self.roles: dict[str, iam.Role] = {}
         for name in (*TOOL_NAMES, *ENDPOINT_NAMES):
@@ -119,7 +139,7 @@ class FunctionsStack(Stack):
                 code=code,
                 timeout=Duration.seconds(10),
                 memory_size=256,
-                environment=env,
+                environment=tool_env if name in TOOL_NAMES else env,
                 log_group=log_group,
                 role=role,
             )

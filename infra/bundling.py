@@ -12,7 +12,7 @@ from aws_cdk import aws_lambda as lambda_
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-RUNTIME_PACKAGES: tuple[str, ...] = ("PyJWT[crypto]==2.10.1",)
+RUNTIME_PACKAGES: tuple[str, ...] = ("PyJWT==2.15.1", "cryptography==50.0.2")
 PACKAGE_DIRS = ("agent", "functions")
 
 

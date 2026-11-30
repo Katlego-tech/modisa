@@ -15,6 +15,7 @@ from infra.stacks.functions_stack import FunctionsStack
 from infra.stacks.gateway_stack import GatewayStack
 from infra.stacks.guardrail_stack import GuardrailStack
 from infra.stacks.harness_stack import HarnessStack
+from infra.stacks.identity_stack import IdentityStack
 
 
 def build_app(app: App | None = None) -> App:
@@ -28,6 +29,13 @@ def build_app(app: App | None = None) -> App:
     )
     Tags.of(app).add("project", "modisa")
 
+    identity = IdentityStack(
+        app,
+        "Identity",
+        stack_name=STACK_NAMES["identity"],
+        env=env,
+        description="Modisa (synthetic lab fleet): Cognito user pool for the technicians",
+    )
     data = DataStack(
         app,
         "Data",
@@ -43,6 +51,8 @@ def build_app(app: App | None = None) -> App:
         env=env,
         description="Modisa (synthetic lab fleet): tool and approval Lambda functions",
         tables=data.tables,
+        user_pool_id=identity.user_pool.user_pool_id,
+        app_client_id=identity.client.user_pool_client_id,
     )
     guardrail = GuardrailStack(
         app,

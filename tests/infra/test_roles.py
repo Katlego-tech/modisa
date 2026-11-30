@@ -110,8 +110,16 @@ def test_every_table_is_on_demand(data_template: assertions.Template) -> None:
 
 # The access table the tool code is built to, written out here independently of the stack.
 EXPECTED_ACCESS: dict[str, dict[str, set[str]]] = {
-    "list_my_tickets": {"tickets": {"Query"}, "audit_log": {"PutItem"}},
-    "get_ticket": {"tickets": {"GetItem"}, "audit_log": {"PutItem"}},
+    "list_my_tickets": {
+        "technicians": {"GetItem"},
+        "tickets": {"Query"},
+        "audit_log": {"PutItem"},
+    },
+    "get_ticket": {
+        "technicians": {"GetItem"},
+        "tickets": {"GetItem"},
+        "audit_log": {"PutItem"},
+    },
     "list_lab_machines": {
         "technicians": {"GetItem"},
         "machines": {"Query"},
@@ -129,7 +137,11 @@ EXPECTED_ACCESS: dict[str, dict[str, set[str]]] = {
         "pending_actions": {"PutItem"},
         "audit_log": {"PutItem"},
     },
-    "add_ticket_note": {"tickets": {"UpdateItem"}, "audit_log": {"PutItem"}},
+    "add_ticket_note": {
+        "technicians": {"GetItem"},
+        "tickets": {"UpdateItem"},
+        "audit_log": {"PutItem"},
+    },
     "approve": {
         "technicians": {"GetItem"},
         "machines": {"GetItem", "UpdateItem"},
