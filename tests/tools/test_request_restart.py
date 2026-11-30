@@ -154,3 +154,15 @@ def test_repeat_refusal_same_rule_R11(dynamodb: Any, table_names: TableNames, fl
     assert first["rule"] == "R2"
     assert _pending(dynamodb, table_names) == []
     assert [r.rule for r in audit.read(SESSION)] == ["R2", "R2", "R2"]
+
+
+def test_add_ticket_note_rejects_empty_or_oversized_note(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    before = {t["ticket_id"]: t for t in scan(dynamodb, table_names.tickets)}
+    for bad in ("", "   ", "x" * 1001):
+        result = add_ticket_note(TECH_1, "TK-0007", bad, session_id="sess-note")
+        assert result == {"error": "invalid_argument"}
+    after = {t["ticket_id"]: t for t in scan(dynamodb, table_names.tickets)}
+    assert after == before
+    assert [r.outcome for r in audit.read("sess-note")] == ["error", "error", "error"]
