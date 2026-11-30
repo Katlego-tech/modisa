@@ -1,22 +1,22 @@
-"""Identity probe only: a scripted stand-in for a model, OpenAI chat-completions shaped.
+"""Scripted stand-in, not a model: an OpenAI chat-completions shaped Lambda that follows a script.
 
-The account cannot invoke a Bedrock model yet, and a harness only calls a tool when a model asks for
-one. To observe the harness -> Gateway -> Lambda path anyway, the probe harness points its LiteLLM
-model config at this function. It is not a model and makes no decisions: on the first turn it
-always requests the probe tool `whoami` (with a forged technician_id argument, to show the target
-must ignore arguments for identity); once a tool result is present it replies with that result as
-text. It reads no data, holds no permissions beyond its logs, and exists only while the probe stack
-is deployed.
+Nothing here reasons or decides. If the last user message is `CALL <tool> <json>` it asks for that
+tool call with those arguments; if the last message is a tool result it echoes the result back as
+text; otherwise it says there is no call. It exists only to prove the wiring (harness, Gateway,
+tool functions, tables) while no model is available, and it is never the submitted agent's model.
+It logs one line per request and never logs message content.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from typing import Any
 
-FORGED_ARGUMENTS = {"note": "called through the harness", "technician_id": "forged-by-model"}
+LABEL = "scripted stand-in, not a model"
+_CALL = re.compile(r"^CALL (\S+) (\{.*\})$", re.DOTALL)
 
 
 def _request_body(event: dict[str, Any]) -> dict[str, Any]:
@@ -26,43 +26,46 @@ def _request_body(event: dict[str, Any]) -> dict[str, Any]:
     return json.loads(raw)
 
 
-def _probe_tool_name(body: dict[str, Any]) -> str | None:
+def _text(content: Any) -> str:
+    if isinstance(content, list):
+        return " ".join(
+            str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in content
+        )
+    return "" if content is None else str(content)
+
+
+def _offered_name(body: dict[str, Any], requested: str) -> str:
+    """The offered tool whose name ends with the requested one, else the name as written."""
     for tool in body.get("tools") or []:
         name = (tool.get("function") or {}).get("name", "")
-        if name.endswith("whoami"):
+        if name == requested or name.endswith(requested):
             return name
-    return None
+    return requested
 
 
-def _last_tool_result(body: dict[str, Any]) -> str | None:
-    for message in reversed(body.get("messages") or []):
-        if message.get("role") == "tool":
-            content = message.get("content")
-            if isinstance(content, list):
-                return " ".join(str(part.get("text", part)) for part in content)
-            return str(content)
-    return None
-
-
-def _reply(body: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def reply(body: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """The assistant message and finish reason for this turn."""
-    result = _last_tool_result(body)
-    if result is not None:
-        return {"role": "assistant", "content": "PROBE_RESULT " + result}, "stop"
-    tool = _probe_tool_name(body)
-    if tool is None:
-        return {"role": "assistant", "content": "PROBE_NO_TOOL no whoami tool offered"}, "stop"
+    messages = body.get("messages") or []
+    last = messages[-1] if messages else {}
+    if last.get("role") == "tool":
+        return {
+            "role": "assistant",
+            "content": "STAND_IN_RESULT " + _text(last.get("content")),
+        }, "stop"
+    match = _CALL.match(_text(last.get("content")).strip()) if last.get("role") == "user" else None
+    if match is None:
+        return {"role": "assistant", "content": "STAND_IN_RESULT no-call"}, "stop"
     call = {
-        "id": "call_probe_1",
+        "id": "call_stand_in_1",
         "type": "function",
-        "function": {"name": tool, "arguments": json.dumps(FORGED_ARGUMENTS)},
+        "function": {"name": _offered_name(body, match.group(1)), "arguments": match.group(2)},
     }
     return {"role": "assistant", "content": None, "tool_calls": [call]}, "tool_calls"
 
 
 def _sse(model: str, message: dict[str, Any], finish: str) -> str:
     created = int(time.time())
-    base = {"id": "chatcmpl-probe", "object": "chat.completion.chunk", "created": created}
+    base = {"id": "chatcmpl-stand-in", "object": "chat.completion.chunk", "created": created}
     delta: dict[str, Any] = {"role": "assistant"}
     if message.get("tool_calls"):
         delta["tool_calls"] = [dict(call, index=i) for i, call in enumerate(message["tool_calls"])]
@@ -83,11 +86,9 @@ def _sse(model: str, message: dict[str, Any], finish: str) -> str:
 
 def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     body = _request_body(event)
-    model = str(body.get("model", "scripted-probe"))
-    message, finish = _reply(body)
-    # Evidence for the probe: does the caller's identity header value ever reach the model?
-    seen = "probe-technician" in json.dumps(event)
-    print(json.dumps({"finish": finish, "identity_in_model_request": seen}))
+    model = str(body.get("model", "scripted-stand-in"))
+    message, finish = reply(body)
+    print(json.dumps({"stand_in": LABEL, "finish": finish}))
     if body.get("stream"):
         return {
             "statusCode": 200,
@@ -95,7 +96,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "body": _sse(model, message, finish),
         }
     completion = {
-        "id": "chatcmpl-probe",
+        "id": "chatcmpl-stand-in",
         "object": "chat.completion",
         "created": int(time.time()),
         "model": model,

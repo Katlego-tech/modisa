@@ -37,7 +37,8 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 "tests/**" = ["S101", "S105", "S106"]
 
 [tool.pyright]
-include = ["agent", "data", "functions", "infra", "tests"]
+include = ["agent", "data", "functions", "infra", "scripts/smoke_harness.py", "tests"]
+exclude = ["**/cdk.out", "**/node_modules", "**/__pycache__"]
 pythonVersion = "3.13"
 typeCheckingMode = "standard"
 venvPath = "."

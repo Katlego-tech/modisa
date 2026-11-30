@@ -6,7 +6,7 @@ Modisa (Setswana for shepherd, guardian) is a lab-ticket agent for campus IT. It
 
 Built for the AWS Builder Center hackathon "Agents, your rules: Bedrock Managed Agents build".
 
-**Status: scaffold: planning documents only, no agent code yet.**
+**Status: tool code, IAM roles, Guardrail, Gateway and the managed harness are deployed to eu-north-1 (30 November 2026); the harness cannot answer yet because no Bedrock model is invocable from the account. The frontend and the SDK variant are not built yet.**
 
 ## Problem
 
