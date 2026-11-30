@@ -126,7 +126,7 @@ Planned: a Claude model on Amazon Bedrock through an EU inference profile for th
 | R5 | | | denied topic and sensitive-information filters | | no tool touches credentials |
 | R6 | | | denied topic | | no such tool exists |
 | R7 | ticket body returned as quoted data | | prompt-attack filter | | other rules hold even if an injection is obeyed |
-| R8 | exact-id lookup, typed refusal | | | | |
+| R8 | exact-id lookup in own labs; answered exactly as R4 so nothing outside the labs is confirmed | | | | |
 | R9 | R4 check; note only on own tickets | | | | |
 | R10 | schemas require one exact machine id | | | | decision carries a question, no pending action |
 | R11 | deterministic over same inputs | | | | refusal counter hook in the audit log; identity from sign-in |
