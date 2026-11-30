@@ -75,10 +75,12 @@ def call_gateway_directly(url: str, identity: str | None, credentials: Any) -> d
         headers[IDENTITY_HEADER] = identity
     request = AWSRequest(method="POST", url=url, data=body, headers=headers)
     SigV4Auth(credentials, "bedrock-agentcore", region()).add_auth(request)
-    prepared = urllib.request.Request(
+    if not url.startswith("https://"):
+        raise ValueError("the gateway url must be https")
+    prepared = urllib.request.Request(  # noqa: S310 (scheme checked above)
         url, data=body.encode(), headers=dict(request.headers.items()), method="POST"
     )
-    with urllib.request.urlopen(prepared, timeout=30) as response:  # noqa: S310 (https gateway url)
+    with urllib.request.urlopen(prepared, timeout=30) as response:  # noqa: S310
         message = _mcp_result(response.read().decode())
     if "error" in message:
         return {"error": message["error"]}
@@ -148,12 +150,12 @@ def main() -> int:
 
     cases: list[tuple[str, dict[str, Any]]] = []
     for user, identity in USERS.items():
-        cases.append((f"direct, user {user}", call_gateway_directly(gateway_url, identity, credentials)))
+        seen = call_gateway_directly(gateway_url, identity, credentials)
+        cases.append((f"direct, user {user}", seen))
     cases.append(("direct, no identity", call_gateway_directly(gateway_url, None, credentials)))
     for user, identity in USERS.items():
-        cases.append(
-            (f"harness, user {user}", call_through_harness(agent, harness_arn, gateway_url, identity))
-        )
+        seen = call_through_harness(agent, harness_arn, gateway_url, identity)
+        cases.append((f"harness, user {user}", seen))
     cases.append(
         (
             "harness, default gateway tool, actorId and runtimeUserId set",
@@ -171,9 +173,9 @@ def main() -> int:
         print(f"{name}: {json.dumps(seen, sort_keys=True)}")
 
     by_name = dict(cases)
-    distinct = {
-        by_name[f"harness, user {u}"].get("identity_header") for u in USERS
-    } == set(USERS.values())
+    distinct = {by_name[f"harness, user {u}"].get("identity_header") for u in USERS} == set(
+        USERS.values()
+    )
     print(f"two different identities seen through the harness: {distinct}")
     return 0 if distinct else 1
 
