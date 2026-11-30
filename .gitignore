@@ -1,0 +1,51 @@
+# Secrets: names go in .env.example, values stay in .env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node and front-end builds
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+
+# AWS, CDK, SAM and Terraform state and build output
+.aws/
+.aws-sam/
+cdk.out/
+cdk.context.json
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform.lock.hcl
+.bedrock_agentcore/
+.bedrock_agentcore.yaml
+*.zip
+
+# Machine and editor files
+.DS_Store
+.idea/
+.vscode/
+
+# Claude Code: agent worktrees live inside the repo, and `git add -A` would commit one as an
+# embedded repo; local settings are per person
+.claude/worktrees/
+.claude/settings.local.json
+
+# Kiro: workspace settings are per person
+.kiro/settings/
