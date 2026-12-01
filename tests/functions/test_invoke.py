@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
+from agent.approval import cancel_action
 from agent.store import TableNames
 from agent.tools import actions
 from data.fleet import Fleet
@@ -227,6 +228,35 @@ def test_approve_route_calls_approve_action_only_for_token_owner(
     ok = call("POST", f"/api/actions/{action_id}/approve", make_token(), {})
     assert body_of(ok)["status"] == "APPROVED"
     assert call("POST", "/api/actions/bad/approve", make_token(), {}).status == 400
+
+
+def test_approve_on_cancelled_action_returns_refusal_shape(
+    api: SimpleNamespace, make_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def in_process(name: str, payload: dict[str, Any]) -> dict[str, Any]:
+        handler = approve_handler if name == "approve" else decline_handler
+        return handler(payload, None)
+
+    monkeypatch.setattr(invoke, "call_endpoint", in_process)
+    proposal = actions.request_restart(
+        "tech-1", "ENG-1-07", api.ticket, "frozen", session_id="sess-test"
+    )
+    action_id = proposal["pending_action_id"]
+    cancel_action("tech-1", action_id, session_id="sess-test", reason="guardrail")
+    before = machines_by_id(api.dynamodb, api.names)
+    response = call("POST", f"/api/actions/{action_id}/approve", make_token(), {})
+    assert response.status == 200
+    result = body_of(response)
+    assert result["refused"] is True
+    assert set(result) == {"refused", "rule", "message"}
+    assert machines_by_id(api.dynamodb, api.names) == before
+
+
+def test_action_routes_refuse_lock_item_ids(api: SimpleNamespace, make_token: Any) -> None:
+    # A machine lock lives in PendingActions as "lock#<machine>"; it is never an action id.
+    for verb in ("approve", "decline"):
+        response = call("POST", f"/api/actions/lock%23ENG-1-07/{verb}", make_token(), {})
+        assert response.status in (400, 404)
 
 
 def test_action_payload_uses_the_token_identity(
