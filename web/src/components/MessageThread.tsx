@@ -4,18 +4,11 @@ import { useAuth } from "../auth/AuthProvider";
 import type { ErrorInfo, Item, PendingItem } from "../state/conversation";
 import { ApproveControl } from "./ApproveControl";
 import { RefusalRow } from "./RefusalRow";
+import { TOOL_DONE } from "./toolNames";
 
-const TOOL_NAMES: Record<string, string> = {
-  get_ticket: "Read the ticket",
-  get_machine_status: "Checked machine status",
-  list_lab_machines: "Listed lab machines",
-  list_my_tickets: "Listed your tickets",
-  request_restart: "Proposed a restart",
-  add_ticket_note: "Added a ticket note",
-};
 
 function ToolLine({ item }: { item: Extract<Item, { kind: "tool" }> }) {
-  const label = TOOL_NAMES[item.name] ?? item.name;
+  const label = TOOL_DONE[item.name] ?? item.name;
   return (
     <p className="flex items-center gap-2 text-meta text-muted">
       <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-control" />

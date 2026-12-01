@@ -108,6 +108,16 @@ function cancelThisRun(state: ConversationState): ConversationState {
   };
 }
 
+/** A run that ended leaves no step looking in progress: the server never sends "finished" for
+ *  confirm_with_technician, which hands over to the Approve card instead. */
+function settleTools(state: ConversationState): ConversationState {
+  if (!state.items.some((i) => i.kind === "tool" && i.status === "started")) return state;
+  return {
+    ...state,
+    items: state.items.map((i) => (i.kind === "tool" && i.status === "started" ? { ...i, status: "finished" as const } : i)),
+  };
+}
+
 export const pendingCount = (state: ConversationState) =>
   state.items.filter((i) => i.kind === "pending" && i.local === "pending").length;
 
@@ -162,12 +172,12 @@ function applyEvent(state: ConversationState, event: StreamEvent): ConversationS
       return push(state, { kind: "decision", decision: event.data });
     case "done": {
       const waiting = event.data.awaiting_approval && pendingCount(state) > 0;
-      return { ...state, sessionId: event.data.session_id, phase: waiting ? "awaiting_approval" : "idle" };
+      return { ...settleTools(state), sessionId: event.data.session_id, phase: waiting ? "awaiting_approval" : "idle" };
     }
     case "error": {
       const error: ErrorInfo =
         event.data.code === "model_unavailable" ? { kind: "model_unavailable" } : { kind: "stream", message: event.data.message };
-      return push({ ...state, phase: "error" }, { kind: "error", error });
+      return push({ ...settleTools(state), phase: "error" }, { kind: "error", error });
     }
   }
 }
@@ -186,11 +196,11 @@ export function reduce(state: ConversationState, action: ConversationAction): Co
     case "event":
       return applyEvent(state, action.event);
     case "stream_end":
-      return isBusy(state.phase) ? { ...state, phase: "idle" } : state;
+      return isBusy(state.phase) ? { ...settleTools(state), phase: "idle" } : settleTools(state);
     case "stopped":
-      return { ...state, phase: "idle" };
+      return { ...settleTools(state), phase: "idle" };
     case "http_error":
-      return push({ ...state, phase: "error" }, { kind: "error", error: action.error });
+      return push({ ...settleTools(state), phase: "error" }, { kind: "error", error: action.error });
     case "decision_start":
       return patchPending(state, action.actionId, { local: action.kind === "approve" ? "approving" : "declining" });
     case "decision_outcome": {

@@ -3,6 +3,7 @@ import { useConversation } from "../state/ConversationProvider";
 import { Composer } from "./Composer";
 import { DemoIndicator } from "./DemoIndicator";
 import { MessageThread } from "./MessageThread";
+import { WorkingStatus } from "./WorkingStatus";
 
 export type PanelMode = "docked" | "drawer" | "sheet";
 
@@ -109,6 +110,8 @@ export const ConversationPanel = forwardRef<HTMLElement, { mode: PanelMode; onCl
       ) : (
         <MessageThread items={thread.items} onApprove={approve} onDecline={decline} onExpire={expire} onRetry={retry} />
       )}
+
+      {busy ? <WorkingStatus key={lastUser} items={thread.items} phase={thread.phase} /> : null}
 
       <Composer
         value={draft}
