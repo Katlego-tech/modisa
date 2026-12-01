@@ -1,8 +1,6 @@
 # Modisa architecture
 
-Status: Planned, not built.
-
-This document describes the intended design. Nothing here is deployed yet. All data is synthetic.
+Status: partly built. Deployed on 30 November 2026 to eu-north-1: the data tables (seeded with synthetic data), the Cognito user pool, the eight Lambda functions with one role each, the Bedrock Guardrail, the AgentCore Gateway with six Lambda targets, and the managed harness `modisa` (status READY). The harness cannot answer yet, because no Bedrock model can be invoked from the account (see Models). Everything else below is still planned. All data is synthetic.
 
 The owner's recorded decisions (the framework, serverless, a frontend, voice, the name, the repository) are in [docs/adr/](adr/README.md). The more detailed design choices below are proposals from the planning sessions and stay proposals until the owner confirms them.
 
@@ -80,12 +78,24 @@ One Bedrock Guardrail on input and output: denied topics "credentials and secret
 
 One narrowly scoped role per function:
 
-- Lookup functions: read-only on Machines, Tickets and Technicians.
-- `request_restart`: write to PendingActions only; read on Machines and Technicians.
-- `add_ticket_note`: update on Tickets only.
-- Approve function: the only role allowed to write machine state.
-- Invoke function: invoke the agent; read and write session audit entries; no access to machine state.
-- Harness execution role: invoke the chosen model, apply the guardrail, call the Gateway.
+As deployed (asserted by tests over the synthesized templates, and checked with the IAM policy simulator). Every function role also has `PutItem` on AuditLog and log writes to its own log group. Resources are single table ARNs; no function role has a `*` resource.
+
+| function | Technicians | Tickets | Machines | PendingActions |
+|---|---|---|---|---|
+| list_my_tickets | GetItem | Query | – | – |
+| get_ticket | GetItem | GetItem | – | – |
+| list_lab_machines | GetItem | – | Query | – |
+| get_machine_status | GetItem | – | GetItem | – |
+| request_restart | GetItem | GetItem | GetItem, plus an explicit Deny of Put, Update and Delete | PutItem |
+| add_ticket_note | GetItem | UpdateItem | – | – |
+| approve | GetItem | – | GetItem, UpdateItem (the only role that writes machine state) | GetItem, UpdateItem |
+| decline | – | – | – | GetItem, UpdateItem |
+
+Simulator results on the deployed roles: the four lookup roles get `implicitDeny` for writes to Machines and PendingActions and for `Scan`; `request_restart` gets `explicitDeny` for `UpdateItem` on Machines; only approve is allowed `UpdateItem` on Machines.
+
+Planned: the invoke function may invoke the harness and read and write session audit entries, with no access to machine state.
+
+Harness execution role (deployed): `bedrock:InvokeModel` and `InvokeModelWithResponseStream` on the one inference profile and its foundation model, `bedrock:ApplyGuardrail` on the one guardrail, `bedrock-agentcore:InvokeGateway` on the one gateway, logs on the AgentCore runtime log groups, and workload access tokens for this harness only. Its trust policy names this account and the harness and the runtime the harness creates. Four statements use a `*` resource because the AWS service authorization reference lists no resource type for those actions, so they cannot be scoped to an ARN: `ecr-public:GetAuthorizationToken`; `sts:GetServiceBearerToken`; `xray:PutTraceSegments`, `xray:PutTelemetryRecords`, `xray:GetSamplingRules` and `xray:GetSamplingTargets`; and `cloudwatch:PutMetricData`, which is limited by a condition to the `bedrock-agentcore` namespace. The harness documentation lists all of them as required. Two more are broader than one resource, also by necessity: `logs:DescribeLogGroups` names every log group in this account and region (the action lists log groups, so it cannot name one), and the model permission names the foundation model in any region, because the inference profile routes requests to the foundation model in other regions.
 
 ## The data
 
@@ -101,7 +111,9 @@ Seed: 3 labs, about 36 machines, 2 technicians who own different labs, about 12 
 
 ## Frontend backend
 
-A static React site on S3 and CloudFront. One Lambda with a Function URL and response streaming, behind Cognito sign-in, invokes the agent and streams to the browser. Small API routes handle approve, decline and the read-only screens. Cognito holds the two synthetic technicians. Open question to verify on day 1: how a Gateway Lambda target receives the signed-in technician's identity. Fallback: the invoke function passes the technician id as the actor id or a session attribute that tools read, never a value the model can set.
+A static React site on S3 and CloudFront. One Lambda with a Function URL and response streaming, behind Cognito sign-in, invokes the agent and streams to the browser. Small API routes handle approve, decline and the read-only screens. Cognito holds the two synthetic technicians (deployed: one user pool on the Lite plan, admin-created users only, no self sign-up, no hosted domain, no MFA, 15-minute access tokens).
+
+How a tool knows the technician (verified with a temporary probe on 30 November 2026, then built and deployed). The harness passes no per-user identity to its tools: `actorId` and `runtimeUserId` reach neither the Gateway nor the Lambda. So the invoke function attaches the Gateway to each harness invocation as a remote MCP tool and sets a request header, `x-modisa-identity`, to the technician's Cognito access token. Each Gateway target lets that one header through, and each tool function reads it from the Lambda context and verifies it before anything else: the signature against the user pool's public keys (cached; if they cannot be fetched, the call is refused), the issuer, expiry, `token_use` = access and the app client id. The technician id is the token's verified `username` claim. Usernames (`tech-1`, `tech-2`) are set only by the admin script that creates the users, and Cognito does not let a user change a username. The technician must also exist in the Technicians table. Any failure refuses under R14 before a tool runs, and the audit row records only a reason code. The model cannot set headers, never sees the token, and any argument outside a tool's own parameters, such as a `technician_id`, rejects the call. A caller that reaches the Gateway directly (it needs IAM permission to invoke the Gateway) is held to the same check: without a token it is refused, and with a valid token it gets only that technician's data, because identity is the verified token, not the path it came by. A second header, `x-modisa-session`, carries the session id for audit correlation only. In the probe, neither the header value nor the token appeared in the Lambda or harness logs.
 
 ## The voice lane (planned, stretch)
 
@@ -109,7 +121,7 @@ A Strands BidiAgent with Nova Sonic on AgentCore Runtime over WebSocket, using t
 
 ## Region
 
-Proposed: eu-north-1 (Stockholm) for everything. Read-only checks on 30 November 2026 showed that eu-north-1 has the harness, gateway, policy engines, agent runtimes and Guardrails reachable, EU Claude inference profiles, and Nova Sonic models available. The default profile region, eu-west-1, has no Nova Sonic, which would force the voice lane into another region. One region keeps the text agent and the voice lane together. Awaiting owner.
+Proposed: eu-north-1 (Stockholm) for everything, and the deployed stacks are there; the region is a single parameter. Read-only checks on 30 November 2026 showed that eu-north-1 has the harness, gateway, policy engines, agent runtimes and Guardrails reachable, EU Claude inference profiles, and Nova Sonic models available. The default profile region, eu-west-1, has no Nova Sonic, which would force the voice lane into another region. One region keeps the text agent and the voice lane together. Awaiting owner.
 
 ## Models
 
@@ -132,3 +144,4 @@ Planned: a Claude model on Amazon Bedrock through an EU inference profile for th
 | R11 | deterministic over same inputs | | | | refusal counter hook in the audit log; identity from sign-in |
 | R12 | | | | checks expiry | DynamoDB TTL; interface greys out the control |
 | R13 | | | | | data flag, interface badge and system prompt (presentation rule) |
+| R14 | access-token check in every tool function, before any read | | | | the model cannot set headers; a direct Gateway caller without a token is refused |

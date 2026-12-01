@@ -7,12 +7,16 @@ license = "MIT"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "boto3==1.44.15",
+    "cryptography==50.0.2",
+    "PyJWT[crypto]==2.15.1",
     "pydantic==2.14.4",
 ]
 
 [dependency-groups]
 dev = [
-    "moto[dynamodb]==5.2.6",
+    "aws-cdk-lib==2.278.0",
+    "constructs==10.8.1",
+    "moto[cognitoidp,dynamodb]==5.2.6",
     "pyright==1.1.414",
     "pytest==9.2.0",
     "ruff==0.17.6",
@@ -30,10 +34,11 @@ extend-exclude = [".claude", "docs", "mocks"]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["S101", "S105", "S106"]
 
 [tool.pyright]
-include = ["agent", "data", "functions", "tests"]
+include = ["agent", "data", "functions", "infra", "scripts/smoke_harness.py", "tests"]
+exclude = ["**/cdk.out", "**/node_modules", "**/__pycache__"]
 pythonVersion = "3.13"
 typeCheckingMode = "standard"
 venvPath = "."
