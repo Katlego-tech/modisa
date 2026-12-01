@@ -10,6 +10,7 @@ dependencies = [
     "cryptography==50.0.2",
     "PyJWT[crypto]==2.15.1",
     "pydantic==2.14.4",
+    "strands-agents==1.68.0",
 ]
 
 [dependency-groups]
@@ -33,6 +34,10 @@ extend-exclude = [".claude", "docs", "mocks"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 
+[tool.ruff.lint.isort]
+# Fixed here so import order is the same in every checkout (a worktree under .claude included).
+known-first-party = ["agent", "data", "functions", "infra", "tests"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
 
@@ -47,4 +52,7 @@ venv = ".venv"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-ra"
+addopts = "-ra -m 'not aws'"
+markers = [
+    "aws: calls a real AWS service (no model); run with -m aws and real credentials",
+]
