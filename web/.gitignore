@@ -2,3 +2,5 @@
 src/content/*.gen.json
 test-results/
 playwright-report/
+# The repo root ignores .env.*; the local run template is committed, .env.local never is
+!.env.local.example

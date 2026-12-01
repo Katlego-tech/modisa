@@ -26,6 +26,8 @@ export interface ApiClientOptions {
   fetch: typeof fetch;
   baseUrl: string;
   getAccessToken: () => Promise<string | null>;
+  /** Called once per 401 before the error is thrown: live mode signs out. */
+  onUnauthorized?: () => void;
 }
 
 export function createApiClient(options: ApiClientOptions) {
@@ -41,6 +43,7 @@ export function createApiClient(options: ApiClientOptions) {
       signal: init.signal,
     });
     if (!res.ok) {
+      if (res.status === 401) options.onUnauthorized?.();
       let body: HttpErrorBody = { error: "internal" };
       try {
         body = (await res.json()) as HttpErrorBody;

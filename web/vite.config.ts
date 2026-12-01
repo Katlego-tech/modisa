@@ -6,7 +6,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   // The two Playwright servers run from this folder at once; a cache folder per API mode keeps
   // Vite's one-dev-server-per-project lock from refusing the second.
-  cacheDir: `node_modules/.vite-${process.env.VITE_MODISA_API ?? "demo"}`,
+  // MODISA_VITE_CACHE names another folder for a third server in the same mode.
+  cacheDir: `node_modules/.vite-${process.env.MODISA_VITE_CACHE ?? process.env.VITE_MODISA_API ?? "demo"}`,
   plugins: [react(), tailwindcss()],
   server: { port: 5173, strictPort: true },
   preview: { port: 4173, strictPort: true },
