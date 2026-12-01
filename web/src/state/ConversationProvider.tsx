@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { isRefusal, type ChatRequest, type StreamEvent } from "../api/types";
 import { useAuth } from "../auth/AuthProvider";
@@ -192,6 +192,12 @@ export function ConversationProvider({ children }: { children: ReactNode }) {
     setPanelOpen(null);
   }, [setActiveTicket]);
 
+  // Unmounted when a session ends (see SessionConversation): stop every stream still running.
+  useEffect(() => {
+    const running = aborts.current;
+    return () => Object.values(running).forEach((c) => c.abort());
+  }, []);
+
   const thread = threads[active?.id ?? GENERAL] ?? initialConversation;
   const awaitingCount = Object.values(threads).reduce((n, t) => n + pendingCount(t), 0);
 
@@ -217,6 +223,13 @@ export function ConversationProvider({ children }: { children: ReactNode }) {
     [active, setActiveTicket, thread, awaitingCount, send, retry, approve, decline, expire, stop, reset, restarting, fleetVersion, panelOpen],
   );
   return <Ctx value={value}>{children}</Ctx>;
+}
+
+/** One conversation per session: Sign out, a 401 or a failed token refresh changes the auth
+ *  epoch, which drops every thread and restart card so the next technician starts clean. */
+export function SessionConversation({ children }: { children: ReactNode }) {
+  const { epoch } = useAuth();
+  return <ConversationProvider key={epoch}>{children}</ConversationProvider>;
 }
 
 export function useConversation(): ConversationValue {
