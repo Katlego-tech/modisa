@@ -1,5 +1,8 @@
-"""Bedrock Guardrails wiring: model config, input check, and reading what the guardrail found.
+"""Model providers and Bedrock Guardrails wiring: model config, checks, and what was found.
 
+Two providers: `bedrock` (the default; the guardrail is attached to every Converse call) and
+`token-factory` (an OpenAI-compatible endpoint; the same deployed guardrail is applied by code
+with ApplyGuardrail, to the technician's input and to the model's final output text only).
 The guardrail is an extra layer around the model. The tools and the approve step stay where the
 rules are enforced. Rules R5 (credentials), R6 (network changes) and R7 (prompt attacks) are the
 ones this layer can report. The fleet is synthetic.
@@ -14,9 +17,21 @@ from typing import Any, Literal
 
 import boto3
 from strands.models import BedrockModel
+from strands.models.model import Model
+from strands.models.openai import OpenAIModel
 
 DEFAULT_MODEL_ID = "eu.anthropic.claude-sonnet-5-5"
 FALLBACK_MODEL_IDS = ("eu.anthropic.claude-sonnet-4-6", "eu.amazon.nova-2-lite-v1:0")
+
+MODEL_PROVIDERS = ("bedrock", "token-factory")
+# Not secrets: an endpoint and a model id (the key is read from TOKEN_FACTORY_API_KEY only).
+TOKEN_FACTORY_BASE_URL = "https://api.tokenfactory.nebius.com/v1/"  # noqa: S105
+TOKEN_FACTORY_MODEL_ID = "deepseek-ai/DeepSeek-V4-Pro-0813"  # noqa: S105
+TOKEN_FACTORY_FALLBACK_MODEL_IDS = ("openai/gpt-oss-120b",)
+
+GuardrailSource = Literal["INPUT", "OUTPUT"]
+INTERVENED = "GUARDRAIL_INTERVENED"
+CHECK_FAILED = "CHECK_FAILED"
 
 TOPIC_RULES = {"credentials and secrets": "R5", "network and firewall changes": "R6"}
 _PII_RULES = {"PASSWORD": "R5", "AWS_ACCESS_KEY": "R5", "AWS_SECRET_KEY": "R5"}
@@ -54,11 +69,56 @@ def build_bedrock_model(model_id: str, settings: GuardrailSettings, *, region: s
     )
 
 
+def model_provider(value: str | None = None) -> str:
+    """The provider named by `value`, else MODISA_MODEL_PROVIDER, else bedrock."""
+    provider = value or os.environ.get("MODISA_MODEL_PROVIDER") or "bedrock"
+    if provider not in MODEL_PROVIDERS:
+        raise ValueError(
+            f"MODISA_MODEL_PROVIDER must be one of {', '.join(MODEL_PROVIDERS)}, not {provider!r}"
+        )
+    return provider
+
+
+def build_token_factory_model(model_id: str | None = None) -> OpenAIModel:
+    """An OpenAI-compatible model on Nebius Token Factory. The key comes from the environment."""
+    api_key = os.environ.get("TOKEN_FACTORY_API_KEY")
+    if not api_key:
+        raise ValueError("TOKEN_FACTORY_API_KEY is not set; the token-factory provider needs it")
+    return OpenAIModel(
+        client_args={"api_key": api_key, "base_url": TOKEN_FACTORY_BASE_URL},
+        model_id=model_id or os.environ.get("MODISA_MODEL_ID") or TOKEN_FACTORY_MODEL_ID,
+    )
+
+
+def build_model(
+    provider: str,
+    *,
+    model_id: str | None,
+    region: str,
+    settings: GuardrailSettings | None,
+) -> tuple[Model, CodeGuardrail | None]:
+    """The model for one provider, and the guardrail code must apply (None when the model does).
+
+    Bedrock: the guardrail, when configured, rides on the model call; nothing is applied by code.
+    Token Factory: the model has no guardrail, so a configured guardrail is returned to be applied
+    by code to the input and the final output.
+    """
+    if model_provider(provider) == "bedrock":
+        chosen = model_id or DEFAULT_MODEL_ID
+        if settings is not None:
+            return build_bedrock_model(chosen, settings, region=region), None
+        return BedrockModel(model_id=chosen, region_name=region), None
+    model = build_token_factory_model(model_id)
+    guard = CodeGuardrail(settings, region=region) if settings is not None else None
+    return model, guard
+
+
 @dataclass(frozen=True)
 class GuardrailVerdict:
     action: str
     rules: tuple[str, ...]
     policies: tuple[str, ...]
+    error: str | None = None
 
     @property
     def rule(self) -> str | None:
@@ -100,6 +160,40 @@ def rules_from_assessment(assessment: dict[str, Any]) -> list[tuple[str, str]]:
     return _one_per_rule(found)
 
 
+def _runtime_client(region: str | None) -> Any:
+    region = region or os.environ.get("AWS_REGION", "eu-north-1")
+    return boto3.client("bedrock-runtime", region_name=region)
+
+
+def apply_guardrail(
+    text: str,
+    source: GuardrailSource,
+    *,
+    settings: GuardrailSettings | None = None,
+    client: Any = None,
+    region: str | None = None,
+) -> GuardrailVerdict:
+    """Check one text with ApplyGuardrail as INPUT or OUTPUT (no model is called)."""
+    settings = settings or GuardrailSettings.from_env()
+    if client is None:
+        client = _runtime_client(region)
+    response = client.apply_guardrail(
+        guardrailIdentifier=settings.guardrail_id,
+        guardrailVersion=settings.guardrail_version,
+        source=source,
+        content=[{"text": {"text": text}}],
+    )
+    action = str(response["action"])
+    pairs: list[tuple[str, str]] = []
+    if action == INTERVENED:
+        for assessment in response.get("assessments", []):
+            pairs.extend(rules_from_assessment(assessment))
+    merged = _one_per_rule(pairs)
+    return GuardrailVerdict(
+        action, tuple(rule for rule, _ in merged), tuple(policy for _, policy in merged)
+    )
+
+
 def apply_input_guardrail(
     text: str,
     *,
@@ -108,25 +202,33 @@ def apply_input_guardrail(
     region: str | None = None,
 ) -> GuardrailVerdict:
     """Check one input text with ApplyGuardrail (no model is called)."""
-    settings = settings or GuardrailSettings.from_env()
-    if client is None:
-        region = region or os.environ.get("AWS_REGION", "eu-north-1")
-        client = boto3.client("bedrock-runtime", region_name=region)
-    response = client.apply_guardrail(
-        guardrailIdentifier=settings.guardrail_id,
-        guardrailVersion=settings.guardrail_version,
-        source="INPUT",
-        content=[{"text": {"text": text}}],
-    )
-    action = str(response["action"])
-    pairs: list[tuple[str, str]] = []
-    if action == "GUARDRAIL_INTERVENED":
-        for assessment in response.get("assessments", []):
-            pairs.extend(rules_from_assessment(assessment))
-    merged = _one_per_rule(pairs)
-    return GuardrailVerdict(
-        action, tuple(rule for rule, _ in merged), tuple(policy for _, policy in merged)
-    )
+    return apply_guardrail(text, "INPUT", settings=settings, client=client, region=region)
+
+
+class CodeGuardrail:
+    """The deployed guardrail applied by code, for a model that has none attached to its calls.
+
+    It checks only the texts it is given: the technician's input before the model runs and the
+    model's final output text before a Decision is returned. It fails closed: when the
+    ApplyGuardrail call fails, the verdict is CHECK_FAILED and the caller refuses the turn.
+    """
+
+    def __init__(
+        self, settings: GuardrailSettings, *, client: Any = None, region: str | None = None
+    ) -> None:
+        self.settings = settings
+        self._client = client
+        self._region = region
+
+    def check(self, text: str, source: GuardrailSource) -> GuardrailVerdict:
+        if not text.strip():
+            return GuardrailVerdict("NONE", (), ())
+        try:
+            if self._client is None:
+                self._client = _runtime_client(self._region)
+            return apply_guardrail(text, source, settings=self.settings, client=self._client)
+        except Exception as error:  # fail closed on any failure of the check itself
+            return GuardrailVerdict(CHECK_FAILED, (), (), f"{type(error).__name__}: {error}")
 
 
 def rule_from_trace(trace: dict[str, Any] | None) -> str | None:
