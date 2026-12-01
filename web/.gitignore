@@ -1,0 +1,4 @@
+# Generated from ../docs at build time (npm run content)
+src/content/*.gen.json
+test-results/
+playwright-report/
