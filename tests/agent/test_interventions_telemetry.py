@@ -16,11 +16,11 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from strands.interventions import Deny, Proceed
+
 from agent.hooks import refusal_count
 from agent.interventions import LabScope
 from agent.sdk_agent import run_ticket
-from strands.interventions import Deny, Proceed
-
 from tests.agent.helpers import TECH_1, AgentEnv, fields, make_agent, tool_results
 from tests.agent.scripted import call, decide
 

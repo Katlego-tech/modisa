@@ -6,10 +6,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from agent.sdk_agent import ModisaAgent, build_agent
 from strands import Agent
 
 from agent import audit
+from agent.sdk_agent import ModisaAgent, build_agent
 from agent.store import TableNames
 from tests.agent.scripted import ScriptedModel, Step
 from tests.tools.helpers import NOW, TECH_1, TECH_2, machines_by_id, scan

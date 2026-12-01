@@ -34,6 +34,10 @@ extend-exclude = [".claude", "docs", "mocks"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 
+[tool.ruff.lint.isort]
+# Fixed here so import order is the same in every checkout (a worktree under .claude included).
+known-first-party = ["agent", "data", "functions", "infra", "tests"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
 
