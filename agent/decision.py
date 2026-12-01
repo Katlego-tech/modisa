@@ -57,6 +57,7 @@ class ToolOutcome:
     pending_action_id: str | None
     machine_id: str | None
     source: Literal["tool", "intervention", "shape_check", "guardrail"]
+    failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,34 @@ class CheckedDecision:
     corrected: bool
     reasons: tuple[str, ...]
     model_decision: Decision | None
+
+
+FAILED_TOOL_RULES = {
+    "list_my_tickets": "R1",
+    "get_ticket": "R1",
+    "list_lab_machines": "R1",
+    "get_machine_status": "R1",
+    "request_restart": "R2",
+    "add_ticket_note": "R9",
+}
+
+
+def _unfinished(outcomes: Sequence[ToolOutcome]) -> list[ToolOutcome]:
+    """Failed calls not followed by a good retry of the same tool and machine."""
+    unfinished: list[ToolOutcome] = []
+    for index, outcome in enumerate(outcomes):
+        if not outcome.failed:
+            continue
+        retried = any(
+            later.tool == outcome.tool
+            and later.machine_id == outcome.machine_id
+            and not later.failed
+            and not later.refused
+            for later in outcomes[index + 1 :]
+        )
+        if not retried:
+            unfinished.append(outcome)
+    return unfinished
 
 
 def _unique(rules: Iterable[str | None]) -> list[str]:
@@ -102,7 +131,9 @@ def reconcile(
                 pending_action_id=proposal.pending_action_id,
                 question=None,
             )
-            return CheckedDecision(decision, True, ("no model decision; built from tools",), None)
+            return CheckedDecision(
+                decision, False, ("built from the pending restart at the pause",), None
+            )
         if rules:
             decision = Decision(
                 decision="refuse",
@@ -113,7 +144,15 @@ def reconcile(
                 question=None,
             )
             return CheckedDecision(decision, True, ("no model decision; built from tools",), None)
-        raise ValueError("no decision")
+        decision = Decision(
+            decision="refuse",
+            rule_ids=["R10"],
+            machine_id=None,
+            summary="Modisa could not reach a decision; nothing was changed.",
+            pending_action_id=None,
+            question="Which machine or ticket should I look at?",
+        )
+        return CheckedDecision(decision, True, ("no model decision",), None)
 
     if model_decision.decision == "needs_confirmation":
         mine = model_decision.pending_action_id
@@ -157,6 +196,21 @@ def reconcile(
             decision="refuse",
             rule_ids=rules,
             summary=f"Refused under {rules[0]}.",
+            pending_action_id=None,
+            question=None,
+        )
+
+    unfinished = _unfinished(outcomes) if model_decision.decision == "allow" else []
+    if unfinished:
+        return _corrected(
+            model_decision,
+            "a tool call did not complete",
+            decision="refuse",
+            rule_ids=_unique(FAILED_TOOL_RULES.get(o.tool) for o in unfinished),
+            summary=(
+                f"The {unfinished[0].tool} call did not complete, so Modisa cannot confirm "
+                "the answer. Nothing was changed by it."
+            ),
             pending_action_id=None,
             question=None,
         )

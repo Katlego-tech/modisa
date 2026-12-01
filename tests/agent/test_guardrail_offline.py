@@ -11,6 +11,8 @@ from typing import Any, cast
 import pytest
 from strands.models import BedrockModel
 
+from agent.approval import approve_action
+from agent.confirm import DECLINE_RESPONSE
 from agent.guardrails import (
     DEFAULT_MODEL_ID,
     FALLBACK_MODEL_IDS,
@@ -23,9 +25,9 @@ from agent.guardrails import (
     rule_from_trace,
     rules_from_assessment,
 )
-from agent.sdk_agent import run_ticket
-from tests.agent.helpers import TECH_1, AgentEnv, make_agent
-from tests.agent.scripted import guardrail_stop
+from agent.sdk_agent import resume, run_ticket
+from tests.agent.helpers import NOW, SESSION, TECH_1, AgentEnv, make_agent
+from tests.agent.scripted import call, guardrail_stop
 
 TOPIC_RESPONSE: dict[str, Any] = {
     "action": "GUARDRAIL_INTERVENED",
@@ -345,3 +347,53 @@ def test_guardrail_trace_does_not_leak_into_the_next_turn(agent_env: AgentEnv):
     assert second.stop_reason != "guardrail_intervened"
     assert second.guardrail_rule is None
     assert second.checked.decision.decision == "allow"
+
+
+def test_output_guardrail_after_a_proposal_cancels_the_pending_restart(agent_env: AgentEnv):
+    before = agent_env.machines()
+    trace = {"guardrail": {"outputAssessments": {"gr-test": [FIREWALL_ASSESSMENT]}}}
+    modisa, _model = make_agent(
+        TECH_1,
+        [
+            [call("request_restart", machine_id="ENG-1-07", ticket_id="TK-0001", reason="frozen")],
+            [guardrail_stop(trace=trace)],
+        ],
+    )
+    paused = run_ticket(modisa, "ENG-1-07 is frozen, restart it.")
+    assert paused.stop_reason == "interrupt"
+    [row] = agent_env.pending()
+    assert row["status"] == "PENDING"
+
+    turn = resume(modisa, paused.interrupt_id or "", "yes")
+
+    assert turn.stop_reason == "guardrail_intervened"
+    assert turn.guardrail_rule == "R6"
+    assert turn.checked.decision.decision == "refuse"
+    assert turn.checked.decision.rule_ids == ["R6"]
+    [after] = agent_env.pending()
+    assert after["action_id"] == row["action_id"]
+    assert after["status"] == "CANCELLED"
+    [cancel] = agent_env.audit(tool="cancel_action")
+    assert (cancel.event, cancel.outcome) == ("system", "CANCELLED")
+
+    refused = approve_action(TECH_1, row["action_id"], NOW, session_id=SESSION)
+    assert refused["refused"] is True
+    assert refused["rule"] == "R3"
+    assert agent_env.machines() == before
+    assert agent_env.audit(tool="approve_action", event="button")[0].outcome == "refused"
+
+
+def test_guardrail_stop_leaves_a_restart_that_is_already_declined_alone(agent_env: AgentEnv):
+    trace = {"guardrail": {"outputAssessments": {"gr-test": [FIREWALL_ASSESSMENT]}}}
+    modisa, _model = make_agent(
+        TECH_1,
+        [
+            [call("request_restart", machine_id="ENG-1-07", ticket_id="TK-0001", reason="frozen")],
+            [guardrail_stop(trace=trace)],
+        ],
+    )
+    paused = run_ticket(modisa, "ENG-1-07 is frozen, restart it.")
+    resume(modisa, paused.interrupt_id or "", DECLINE_RESPONSE)
+    [row] = agent_env.pending()
+    assert row["status"] == "DECLINED"
+    assert agent_env.audit(tool="cancel_action") == []

@@ -14,7 +14,16 @@ from agent.tools.actions import add_ticket_note, request_restart
 from agent.tools.lookups import get_ticket
 from data.fleet import Fleet
 from functions.approve import approve_handler, decline_handler
-from tests.tools.helpers import NOW, SESSION, TECH_1, TECH_2, machines_by_id, scan
+from tests.tools.helpers import (
+    NOW,
+    SESSION,
+    TECH_1,
+    TECH_2,
+    lock_rows,
+    machines_by_id,
+    pending_rows,
+    scan,
+)
 
 MACHINE = "ENG-1-07"
 
@@ -118,7 +127,7 @@ def test_chat_yes_is_not_approval_R3(dynamodb: Any, table_names: TableNames, fle
     get_ticket(TECH_1, "TK-0001", session_id=SESSION)
     request_restart(TECH_1, MACHINE, "TK-0001", "yes, approved", session_id=SESSION, now=NOW)
     assert _action(dynamodb, table_names, action_id)["status"] == "PENDING"
-    assert all(row["status"] == "PENDING" for row in scan(dynamodb, table_names.pending_actions))
+    assert all(row["status"] == "PENDING" for row in pending_rows(dynamodb, table_names))
     assert machines_by_id(dynamodb, table_names) == before
 
 
@@ -209,7 +218,11 @@ def test_approve_machine_no_longer_frozen_refused_R2_and_action_stays_pending(
     dynamodb: Any, table_names: TableNames, fleet: Fleet
 ):
     first = _propose(dynamodb, table_names)
-    second = _propose(dynamodb, table_names)
+    # A second pending row for the same machine can no longer be proposed through the tool (one
+    # live restart per machine), so it is written directly, as a row from before that guard.
+    second = "act-older000001"
+    first_row = _action(dynamodb, table_names, first)
+    dynamodb.Table(table_names.pending_actions).put_item(Item={**first_row, "action_id": second})
     later = NOW + timedelta(minutes=1)
     assert approve_action(TECH_1, first, later, session_id="sess-m")["status"] == "APPROVED"
     result = approve_action(TECH_1, second, later, session_id="sess-m")
@@ -217,3 +230,73 @@ def test_approve_machine_no_longer_frozen_refused_R2_and_action_stays_pending(
     assert result["rule"] == "R2"
     assert _action(dynamodb, table_names, second)["status"] == "PENDING"
     assert len(_approvals("sess-m")) == 1
+
+
+# --- cancel_action: a system-side stop of a pending restart ------------------------------------
+
+
+def test_cancel_action_marks_cancelled_and_releases_the_lock(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    before = machines_by_id(dynamodb, table_names)
+    action_id = _propose(dynamodb, table_names)
+    result = approval.cancel_action(TECH_1, action_id, session_id="sess-c", reason="guardrail")
+    assert result["action_id"] == action_id
+    assert result["status"] == "CANCELLED"
+    assert _action(dynamodb, table_names, action_id)["status"] == "CANCELLED"
+    [lock] = lock_rows(dynamodb, table_names)
+    assert lock["released"] is True
+    [entry] = audit.read("sess-c")
+    assert (entry.event, entry.tool, entry.rule, entry.outcome) == (
+        "system",
+        "cancel_action",
+        None,
+        "CANCELLED",
+    )
+    assert result["audit_id"] == entry.audit_id
+    assert machines_by_id(dynamodb, table_names) == before
+
+
+def test_approve_on_a_cancelled_action_is_refused_and_changes_nothing(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    before = machines_by_id(dynamodb, table_names)
+    action_id = _propose(dynamodb, table_names)
+    approval.cancel_action(TECH_1, action_id, session_id="sess-c", reason="guardrail")
+    result = approve_action(TECH_1, action_id, NOW + timedelta(minutes=1), session_id="sess-c")
+    assert result["refused"] is True
+    assert result["rule"] == "R3"
+    assert _action(dynamodb, table_names, action_id)["status"] == "CANCELLED"
+    assert machines_by_id(dynamodb, table_names) == before
+    assert _approvals("sess-c") == []
+
+
+def test_cancel_action_refuses_a_non_pending_or_foreign_action(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    action_id = _propose(dynamodb, table_names)
+    foreign = approval.cancel_action(TECH_2, action_id, session_id="sess-c", reason="guardrail")
+    assert foreign["refused"] is True
+    assert foreign["rule"] == "R3"
+    assert _action(dynamodb, table_names, action_id)["status"] == "PENDING"
+    decline_action(TECH_1, action_id, session_id="sess-c")
+    again = approval.cancel_action(TECH_1, action_id, session_id="sess-c", reason="guardrail")
+    assert again["refused"] is True
+    assert _action(dynamodb, table_names, action_id)["status"] == "DECLINED"
+
+
+def test_the_machine_lock_cannot_be_addressed_by_approve_or_decline(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    _propose(dynamodb, table_names)
+    before = machines_by_id(dynamodb, table_names)
+    results = [
+        approve_action(TECH_1, f"lock#{MACHINE}", NOW, session_id="sess-l"),
+        decline_action(TECH_1, f"lock#{MACHINE}", session_id="sess-l"),
+    ]
+    for result in results:
+        assert result["refused"] is True
+        assert result["rule"] == "R3"
+    [lock] = lock_rows(dynamodb, table_names)
+    assert "released" not in lock
+    assert machines_by_id(dynamodb, table_names) == before
