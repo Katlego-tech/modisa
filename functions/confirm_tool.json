@@ -1,0 +1,12 @@
+{
+  "name": "confirm_with_technician",
+  "description": "Ask the technician to approve or decline a pending restart. Call only after request_restart returned a pending_action_id. A reply in chat is never an approval.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "pending_action_id": {"type": "string"},
+      "summary": {"type": "string"}
+    },
+    "required": ["pending_action_id", "summary"]
+  }
+}

@@ -124,3 +124,27 @@ def fleet(dynamodb: Any, table_names: TableNames) -> Fleet:
     built = build_fleet(seed=1, now=NOW)
     seed(dynamodb, built, table_names)
     return built
+
+
+@pytest.fixture
+def sessions_table(dynamodb: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    table = dynamodb.create_table(
+        TableName="test-Sessions",
+        KeySchema=[
+            {"AttributeName": "technician_id", "KeyType": "HASH"},
+            {"AttributeName": "session_id", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[
+            {"AttributeName": "technician_id", "AttributeType": "S"},
+            {"AttributeName": "session_id", "AttributeType": "S"},
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    monkeypatch.setenv("SESSIONS_TABLE", "test-Sessions")
+    monkeypatch.setenv("HARNESS_ARN", "harness-arn-for-tests")
+    monkeypatch.setenv("GATEWAY_URL", "https://gateway.invalid/mcp")
+    monkeypatch.setenv("GUARDRAIL_ID", "gid")
+    monkeypatch.setenv("GUARDRAIL_VERSION", "1")
+    monkeypatch.setenv("APPROVE_FUNCTION", "approve-fn")
+    monkeypatch.setenv("DECLINE_FUNCTION", "decline-fn")
+    return table
