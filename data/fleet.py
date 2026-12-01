@@ -12,23 +12,25 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from agent.clock import iso_z, parse_iso_z
+
+__all__ = [
+    "LABS",
+    "Fleet",
+    "Machine",
+    "Technician",
+    "Ticket",
+    "build_fleet",
+    "iso_z",
+    "parse_iso_z",
+]
+
 LABS = ("LAB-A", "LAB-B", "LAB-C")
 
 _LAB_PREFIX = {"LAB-A": "ENG-1", "LAB-B": "ENG-2", "LAB-C": "ENG-3"}
 _MACHINES_PER_LAB = 12
 _FROZEN_IDS = ("ENG-1-07", "ENG-2-03", "ENG-3-05", "ENG-3-10")
 _STALE_ID = "ENG-1-11"
-_ISO_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-
-
-def iso_z(dt: datetime) -> str:
-    """Format an aware datetime as YYYY-MM-DDTHH:MM:SSZ (UTC)."""
-    return dt.astimezone(UTC).strftime(_ISO_FORMAT)
-
-
-def parse_iso_z(s: str) -> datetime:
-    """Parse a YYYY-MM-DDTHH:MM:SSZ string into an aware UTC datetime."""
-    return datetime.strptime(s, _ISO_FORMAT).replace(tzinfo=UTC)
 
 
 class Technician(BaseModel):
