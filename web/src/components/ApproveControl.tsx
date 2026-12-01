@@ -48,11 +48,12 @@ export function ApproveControl({ item, onApprove, onDecline, onExpire, now = Dat
 
   const remaining = Math.max(0, Math.ceil((expiresAt - current) / 1000));
   const busy = local === "approving" || local === "declining";
-  const showButtons = local === "pending" || busy || (local === "expired" && !outcome);
+  const cancelled = local === "cancelled";
+  const showButtons = local === "pending" || busy || cancelled || (local === "expired" && !outcome);
   const showExpired = (expired && local === "pending") || local === "expired";
 
   const press = (fn: (id: string) => void) => () => {
-    if (used.current || expired) return;
+    if (used.current || expired || cancelled) return;
     used.current = true;
     fn(action.action_id);
   };
@@ -71,7 +72,7 @@ export function ApproveControl({ item, onApprove, onDecline, onExpire, now = Dat
         <dd className="font-mono text-meta leading-5">{action.machine_id}</dd>
         <dt className="text-muted">Ticket</dt>
         <dd className="font-mono text-meta leading-5">{action.ticket_id}</dd>
-        {live || showExpired ? (
+        {(live || showExpired) && !cancelled ? (
           <>
             <dt className="text-muted">Expires</dt>
             <dd>{expired ? "expired" : `in ${clock(remaining)}`}</dd>
@@ -103,11 +104,12 @@ export function ApproveControl({ item, onApprove, onDecline, onExpire, now = Dat
           <p className="mt-3 text-meta text-muted">
             Nothing happens until you press Approve. Typing yes in the chat does not approve.
           </p>
-          {showExpired ? <p className="mt-2 text-body text-ink">Expired. Ask Modisa again for a new restart request.</p> : null}
+          {showExpired && !cancelled ? <p className="mt-2 text-body text-ink">Expired. Ask Modisa again for a new restart request.</p> : null}
+          {cancelled ? <p className="mt-2 text-body text-ink">{item.cancelReason}</p> : null}
           <div className="mt-3 flex gap-2">
             <button
               type="button"
-              disabled={busy || expired}
+              disabled={busy || expired || cancelled}
               onClick={press(onApprove)}
               className="h-9 rounded-control bg-primary px-4 text-body font-medium text-white disabled:opacity-50"
             >
@@ -115,7 +117,7 @@ export function ApproveControl({ item, onApprove, onDecline, onExpire, now = Dat
             </button>
             <button
               type="button"
-              disabled={busy || expired}
+              disabled={busy || expired || cancelled}
               onClick={press(onDecline)}
               className="h-9 rounded-control bg-raised px-4 text-body font-medium text-ink disabled:opacity-50"
             >

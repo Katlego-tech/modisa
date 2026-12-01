@@ -42,4 +42,26 @@ describe("conversation", () => {
     expect(s.phase).toBe("error");
     expect(s.items.find((i) => i.kind === "error")).toMatchObject({ error: { kind: "model_unavailable" } });
   });
+  it("conversation: a guardrail block after a proposal cancels it and leaves no live control", () => {
+    const s = run([
+      { type: "session", data: { session_id: "s1" } },
+      pending,
+      { type: "refusal", data: { refused: true, rule: null, message: "Stopped.", source: "guardrail" } },
+      { type: "done", data: { session_id: "s1", awaiting_approval: true } },
+    ]);
+    expect(s.items.find((i) => i.kind === "pending")).toMatchObject({ local: "cancelled" });
+    expect(s.phase).toBe("idle");
+  });
+
+  it("conversation: a CANCELLED pending_action is shown cancelled", () => {
+    const s = run([{ type: "pending_action", data: { ...(pending.data as object), status: "CANCELLED" } } as StreamEvent]);
+    expect(s.items.find((i) => i.kind === "pending")).toMatchObject({ local: "cancelled" });
+  });
+
+  it("conversation: a repeat request returning the same action id adds no second control", () => {
+    const first = run([pending, { type: "done", data: { session_id: "s1", awaiting_approval: true } }]);
+    const again = run([pending, { type: "done", data: { session_id: "s1", awaiting_approval: true } }], reduce(first, { type: "send", message: "restart it" }));
+    expect(again.items.filter((i) => i.kind === "pending")).toHaveLength(1);
+    expect(again.phase).toBe("awaiting_approval");
+  });
 });

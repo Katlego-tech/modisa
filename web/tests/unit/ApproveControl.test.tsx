@@ -41,4 +41,19 @@ describe("approve control", () => {
     expect(screen.getByText("Audit sess-1#t#1")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
+  it("approve control: a cancelled proposal shows its reason with both buttons disabled", () => {
+    const onApprove = vi.fn();
+    render(
+      <ApproveControl
+        item={item({ local: "cancelled", cancelReason: "Cancelled: a guardrail blocked the reply after this restart was proposed." })}
+        onApprove={onApprove}
+        onDecline={noop}
+        now={() => T0}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+    expect(screen.getByText(/Cancelled: a guardrail blocked/)).toBeInTheDocument();
+    expect(onApprove).not.toHaveBeenCalled();
+  });
 });

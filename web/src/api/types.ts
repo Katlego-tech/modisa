@@ -117,7 +117,8 @@ export interface PendingActionEvent {
   action_id: string;
   machine_id: string;
   ticket_id: string;
-  status: "PENDING";
+  /** CANCELLED when a guardrail blocked the reply after the restart was proposed. */
+  status: "PENDING" | "CANCELLED";
   expires_at: string;
 }
 

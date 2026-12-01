@@ -12,7 +12,18 @@ import type {
 
 export type Phase = "idle" | "sending" | "streaming" | "awaiting_approval" | "resuming" | "expired" | "error";
 
-export type LocalStatus = "pending" | "approving" | "declining" | "approved" | "declined" | "expired" | "refused";
+export type LocalStatus =
+  | "pending"
+  | "approving"
+  | "declining"
+  | "approved"
+  | "declined"
+  | "expired"
+  | "refused"
+  | "cancelled";
+
+/** Shown on a proposal the guardrail cancelled; its controls stay disabled. */
+export const CANCELLED_REASON = "Cancelled: a guardrail blocked the reply after this restart was proposed.";
 
 export type ErrorInfo =
   | { kind: "model_unavailable" }
@@ -29,6 +40,7 @@ export interface PendingItem {
   local: LocalStatus;
   outcome?: ActionOutcome;
   refusal?: { rule: RuleId; message: string };
+  cancelReason?: string;
 }
 
 export type Item =
@@ -80,6 +92,22 @@ function patchPending(state: ConversationState, actionId: string, patch: Partial
   };
 }
 
+/** Mark the live proposals made since the last message the technician sent as cancelled. */
+function cancelThisRun(state: ConversationState): ConversationState {
+  let lastUser = -1;
+  state.items.forEach((i) => {
+    if (i.kind === "user") lastUser = i.id;
+  });
+  return {
+    ...state,
+    items: state.items.map((i) =>
+      i.kind === "pending" && i.id > lastUser && i.local === "pending"
+        ? { ...i, local: "cancelled" as const, cancelReason: CANCELLED_REASON }
+        : i,
+    ),
+  };
+}
+
 export const pendingCount = (state: ConversationState) =>
   state.items.filter((i) => i.kind === "pending" && i.local === "pending").length;
 
@@ -111,14 +139,31 @@ function applyEvent(state: ConversationState, event: StreamEvent): ConversationS
         items: state.items.map((i, n) => (n === index && i.kind === "tool" ? { ...i, status: "finished", refused } : i)),
       };
     }
-    case "refusal":
-      return push(state, { kind: "refusal", refusal: event.data });
-    case "pending_action":
-      return push(state, { kind: "pending", action: event.data, local: "pending" });
+    case "refusal": {
+      // A guardrail block after a proposal in the same run cancels that proposal server side.
+      const next = event.data.source === "guardrail" ? cancelThisRun(state) : state;
+      return push(next, { kind: "refusal", refusal: event.data });
+    }
+    case "pending_action": {
+      const cancelled = event.data.status === "CANCELLED";
+      // One live restart per machine: a repeat request returns the same action, so it updates
+      // the existing control instead of adding a second one.
+      if (state.items.some((i) => i.kind === "pending" && i.action.action_id === event.data.action_id)) {
+        return cancelled ? patchPending(state, event.data.action_id, { local: "cancelled", cancelReason: CANCELLED_REASON }) : state;
+      }
+      return push(state, {
+        kind: "pending",
+        action: event.data,
+        local: cancelled ? "cancelled" : "pending",
+        ...(cancelled ? { cancelReason: CANCELLED_REASON } : {}),
+      });
+    }
     case "decision":
       return push(state, { kind: "decision", decision: event.data });
-    case "done":
-      return { ...state, sessionId: event.data.session_id, phase: event.data.awaiting_approval ? "awaiting_approval" : "idle" };
+    case "done": {
+      const waiting = event.data.awaiting_approval && pendingCount(state) > 0;
+      return { ...state, sessionId: event.data.session_id, phase: waiting ? "awaiting_approval" : "idle" };
+    }
     case "error": {
       const error: ErrorInfo =
         event.data.code === "model_unavailable" ? { kind: "model_unavailable" } : { kind: "stream", message: event.data.message };
