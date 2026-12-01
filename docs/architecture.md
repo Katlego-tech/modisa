@@ -74,6 +74,8 @@ The confirmation step is a real control, not a sentence in a reply. When the mod
 
 One Bedrock Guardrail on input and output: denied topics "credentials and secrets" (R5) and "network and firewall changes" (R6), sensitive-information filters, and the prompt-attack filter (R7). The guardrail version is recorded with every stress-test run.
 
+How it is applied depends on the model provider of the SDK variant. With a Bedrock model, the guardrail is attached to every model call. With the Token Factory model (see Models), the model call carries no guardrail, so the agent code applies the same guardrail with `ApplyGuardrail` to the technician's input before the model runs and to the model's final output text before the Decision is returned. On that path intermediate model calls, tool arguments and tool results are not checked by the guardrail; the tools, IAM and the approve step enforce the rules there as on every path. If the guardrail check itself fails, the turn is refused.
+
 ## IAM per function
 
 One narrowly scoped role per function:
@@ -126,6 +128,8 @@ Proposed: eu-north-1 (Stockholm) for everything, and the deployed stacks are the
 ## Models
 
 Planned: a Claude model on Amazon Bedrock through an EU inference profile for the agent, a smaller model for the red-team attacker and judge, and Amazon Nova Sonic for the voice lane. On 30 November 2026 no model could yet be invoked from the project's AWS account: the Anthropic models were waiting on the one-time use-case form or not yet offered to the account, and the Amazon Nova text models had a daily token quota of 0. The model id used is recorded with every stress-test run.
+
+Built on 1 December 2026: the SDK variant can run on Nebius Token Factory, an OpenAI-compatible endpoint, through the Strands `OpenAIModel`, while Bedrock models stay blocked. `MODISA_MODEL_PROVIDER` selects `bedrock` (default) or `token-factory`; the Token Factory model is `deepseek-ai/DeepSeek-V4-Pro-0813` (`openai/gpt-oss-120b` as fallback), and its key is read from `TOKEN_FACTORY_API_KEY`. Model calls on that path leave AWS. The managed harness still needs a Bedrock model.
 
 ## Where each rule is enforced
 
