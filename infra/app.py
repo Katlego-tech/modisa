@@ -81,6 +81,8 @@ def build_app(app: App | None = None) -> App:
         guardrail=guardrail.guardrail,
         guardrail_version=guardrail.version,
         model_id=app.node.try_get_context("modisa:modelId"),
+        model_provider=app.node.try_get_context("modisa:modelProvider") or "bedrock",
+        model_api_key_provider=app.node.try_get_context("modisa:modelApiKeyProvider"),
     )
     ApiStack(
         app,
@@ -107,6 +109,7 @@ def build_app(app: App | None = None) -> App:
             functions.functions["decline"].function_arn,
         ),
         allowed_origins=list(app.node.try_get_context("modisa:allowedOrigins")),
+        model_provider=harness.model_provider,
     )
     return app
 

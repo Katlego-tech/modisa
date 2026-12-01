@@ -3,7 +3,9 @@
   "context": {
     "modisa:region": "eu-north-1",
     "modisa:prefix": "modisa-",
+    "modisa:modelProvider": "bedrock",
     "modisa:modelId": "eu.anthropic.claude-sonnet-5-5",
+    "modisa:modelApiKeyProvider": "modisa-token-factory",
     "modisa:allowedOrigins": ["http://localhost:5173"]
   }
 }

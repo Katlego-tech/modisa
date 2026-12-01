@@ -44,6 +44,7 @@ class InvokeApi(Construct):
         approve_function: tuple[str, str],
         decline_function: tuple[str, str],
         allowed_origins: list[str],
+        model_provider: str = "bedrock",
     ) -> None:
         super().__init__(scope, construct_id)
         stack = Stack.of(self)
@@ -101,7 +102,12 @@ class InvokeApi(Construct):
             allow(["dynamodb:GetItem"], [table_arn(table_names["technicians"])]),
             allow(["dynamodb:Query", "dynamodb:GetItem"], [table_arn(table_names["tickets"])]),
             allow(["dynamodb:Query"], [table_arn(table_names["machines"])]),
-            allow(["dynamodb:GetItem"], [table_arn(table_names["pending_actions"])]),
+            # UpdateItem: a guardrail stop cancels the turn's still-PENDING restart (and frees its
+            # machine lock row, in the same table). The status condition lives in agent/approval.
+            allow(
+                ["dynamodb:GetItem", "dynamodb:UpdateItem"],
+                [table_arn(table_names["pending_actions"])],
+            ),
             allow(["dynamodb:PutItem", "dynamodb:Query"], [table_arn(table_names["audit_log"])]),
             allow(
                 [
@@ -127,6 +133,9 @@ class InvokeApi(Construct):
             "DECLINE_FUNCTION": decline_function[0],
             "COGNITO_USER_POOL_ID": user_pool_id,
             "COGNITO_APP_CLIENT_ID": client_id,
+            # Any value but "bedrock" makes the function check the model's text with
+            # ApplyGuardrail (OUTPUT) before it streams it.
+            "MODEL_PROVIDER": model_provider,
             "AWS_LAMBDA_EXEC_WRAPPER": WRAPPER,
             # The loop never exits, so block-buffered stdout would never reach the logs.
             "PYTHONUNBUFFERED": "1",
@@ -178,6 +187,7 @@ class ApiStack(Stack):
         approve_function: tuple[str, str],
         decline_function: tuple[str, str],
         allowed_origins: list[str],
+        model_provider: str = "bedrock",
         **kwargs: Any,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -197,5 +207,6 @@ class ApiStack(Stack):
             approve_function=approve_function,
             decline_function=decline_function,
             allowed_origins=allowed_origins,
+            model_provider=model_provider,
         )
         CfnOutput(self, "InvokeFunctionUrl", value=self.api.url.url)

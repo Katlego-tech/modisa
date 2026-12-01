@@ -35,7 +35,7 @@ def test_invoke_role_least_privilege(infra_app: Any) -> None:
     assert grants("Technicians") == {"dynamodb:GetItem"}
     assert grants("Tickets") == {"dynamodb:Query", "dynamodb:GetItem"}
     assert grants("Machines") == {"dynamodb:Query"}
-    assert grants("PendingActions") == {"dynamodb:GetItem"}
+    assert grants("PendingActions") == {"dynamodb:GetItem", "dynamodb:UpdateItem"}
     assert grants("AuditLog") == {"dynamodb:PutItem", "dynamodb:Query"}
     assert grants("Sessions") == {
         "dynamodb:GetItem",

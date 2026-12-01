@@ -52,6 +52,16 @@ def model_id() -> str:
     return load_context()["modisa:modelId"]
 
 
+# The harness model provider. Bedrock is the default; Token Factory is Nebius's OpenAI-compatible
+# endpoint, reached through the harness's LiteLLM model config with its key in AgentCore Identity.
+MODEL_PROVIDERS = ("bedrock", "token-factory")
+NEBIUS_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
+
+
+def model_provider() -> str:
+    return load_context().get("modisa:modelProvider", "bedrock")
+
+
 def function_name(name: str) -> str:
     return "modisa-" + name.replace("_", "-")
 
