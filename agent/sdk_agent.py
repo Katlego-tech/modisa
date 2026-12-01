@@ -19,7 +19,9 @@ from strands.session.session_manager import SessionManager
 from strands.tools.executors import SequentialToolExecutor
 from strands.types.tools import AgentTool
 
+from agent import audit
 from agent import tools as tool_code
+from agent.approval import cancel_action
 from agent.confirm import make_request_restart_tool, pending_status
 from agent.decision import CheckedDecision, Decision, ToolOutcome, reconcile
 from agent.guardrails import GuardrailTraceCapture
@@ -136,8 +138,22 @@ def build_agent(
     return ModisaAgent(agent, identity, session_id, trace, now)
 
 
+def audit_correction(session_id: str, checked: CheckedDecision) -> None:
+    """One audit row for a Decision the final check changed."""
+    rule = checked.decision.rule_ids[0] if checked.decision.rule_ids else None
+    outcome = ("corrected: " + "; ".join(checked.reasons))[:200]
+    audit.write(session_id, "decision", "reconcile", rule, outcome)
+
+
 def finish_turn(modisa: ModisaAgent, result: Any) -> TurnResult:
     """Turn an AgentResult into the checked Decision for this turn."""
+    turn = _decide_turn(modisa, result)
+    if turn.checked.corrected:
+        audit_correction(modisa.session_id, turn.checked)
+    return turn
+
+
+def _decide_turn(modisa: ModisaAgent, result: Any) -> TurnResult:
     identity = modisa.identity
 
     def status(action_id: str) -> str | None:
@@ -159,6 +175,11 @@ def finish_turn(modisa: ModisaAgent, result: Any) -> TurnResult:
         checked = reconcile(None, [*outcomes, proposal], status)
         return TurnResult(stop_reason, checked, interrupt.id, None)
     if stop_reason == "guardrail_intervened":
+        for action_id in dict.fromkeys(
+            o.pending_action_id for o in outcomes if o.pending_action_id
+        ):
+            if status(action_id) == "PENDING":
+                cancel_action(identity, action_id, session_id=modisa.session_id, reason="guardrail")
         rule = modisa.trace.rule()
         if rule:
             decision = Decision(
@@ -217,6 +238,8 @@ async def stream_ticket(modisa: ModisaAgent, prompt: str) -> AsyncIterator[dict[
                 yield {"type": "tool", "name": started["name"]}
         if "result" in event:
             result = event["result"]
+    if result is None:
+        raise RuntimeError("stream ended without a result")
     turn = finish_turn(modisa, result)
     yield {
         "type": "decision",

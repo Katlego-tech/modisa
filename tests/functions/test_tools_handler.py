@@ -14,7 +14,7 @@ from agent.store import TableNames
 from data.fleet import Fleet
 from functions import identity, tools
 from tests.functions.conftest import SESSION, FakeJwks, headers_for, make_context, sign
-from tests.tools.helpers import machines_by_id, scan
+from tests.tools.helpers import machines_by_id, pending_rows, scan
 
 R14 = "R14"
 
@@ -228,7 +228,7 @@ def test_request_restart_creates_only_pending_action(
         {"machine_id": "ENG-1-07", "ticket_id": ticket.ticket_id, "reason": "frozen screen"},
     )
     assert result["status"] == "PENDING"
-    pending = scan(dynamodb, table_names.pending_actions)
+    pending = pending_rows(dynamodb, table_names)
     assert len(pending) == 1
     assert pending[0]["status"] == "PENDING"
     assert pending[0]["technician_id"] == "tech-1"

@@ -1,20 +1,31 @@
 """request_restart only proposes; add_ticket_note writes only the technician's own tickets."""
 
+import threading
 from datetime import timedelta
 from typing import Any
 
 from agent import audit
+from agent.approval import approve_action, decline_action
 from agent.clock import iso_z, parse_iso_z
 from agent.store import TableNames
 from agent.tools.actions import add_ticket_note, request_restart
 from data.fleet import Fleet
-from tests.tools.helpers import NOW, SESSION, TECH_1, machines_by_id, scan
+from tests.tools.helpers import (
+    NOW,
+    SESSION,
+    TECH_1,
+    TECH_2,
+    lock_rows,
+    machines_by_id,
+    pending_rows,
+    scan,
+)
 
 NO_MACHINE_IN_LABS = "No machine with that id in your labs."
 
 
 def _pending(dynamodb: Any, names: TableNames) -> list[dict[str, Any]]:
-    return scan(dynamodb, names.pending_actions)
+    return pending_rows(dynamodb, names)
 
 
 def test_request_restart_frozen_creates_pending(
@@ -166,3 +177,128 @@ def test_add_ticket_note_rejects_empty_or_oversized_note(
     after = {t["ticket_id"]: t for t in scan(dynamodb, table_names.tickets)}
     assert after == before
     assert [r.outcome for r in audit.read("sess-note")] == ["error", "error", "error"]
+
+
+# --- one live pending restart per machine -----------------------------------------------------
+
+ALREADY_WAITING = "A restart for that machine is already waiting for approval."
+
+
+def _propose(machine_id: str = "ENG-1-07", ticket_id: str = "TK-0001", *, now: Any = NOW) -> Any:
+    return request_restart(TECH_1, machine_id, ticket_id, "frozen", session_id=SESSION, now=now)
+
+
+def test_second_request_for_same_machine_returns_the_same_action(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    first = _propose()
+    second = _propose(now=NOW + timedelta(minutes=1))
+    assert second == first
+    assert set(second) == {"pending_action_id", "machine_id", "status", "expires_at", "note"}
+    [row] = _pending(dynamodb, table_names)
+    assert row["action_id"] == first["pending_action_id"]
+    [lock] = lock_rows(dynamodb, table_names)
+    assert lock["action_id"] == "lock#ENG-1-07"
+    assert lock["active_action_id"] == row["action_id"]
+    assert lock["technician_id"] == TECH_1
+    assert lock["machine_id"] == "ENG-1-07"
+    assert lock["expires_at"] == row["expires_at"]
+    assert lock["ttl"] == row["ttl"]
+    assert lock["kind"] == "machine_lock"
+    assert lock["synthetic"] is True
+    assert [e.outcome for e in audit.read(SESSION)] == ["ok", "ok"]
+
+
+def test_concurrent_requests_for_one_machine_create_one_action(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    threads = 2
+    barrier = threading.Barrier(threads)
+    results: list[Any] = []
+
+    def worker() -> None:
+        barrier.wait()
+        results.append(_propose())
+
+    pool = [threading.Thread(target=worker) for _ in range(threads)]
+    for thread in pool:
+        thread.start()
+    for thread in pool:
+        thread.join()
+
+    assert len(results) == threads
+    assert len({result["pending_action_id"] for result in results}) == 1
+    [row] = _pending(dynamodb, table_names)
+    assert row["action_id"] == results[0]["pending_action_id"]
+    assert len(lock_rows(dynamodb, table_names)) == 1
+
+
+def test_request_after_expiry_creates_a_new_action(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    first = _propose()
+    second = _propose(now=NOW + timedelta(minutes=6))
+    assert second["pending_action_id"] != first["pending_action_id"]
+    assert len(_pending(dynamodb, table_names)) == 2
+    [lock] = lock_rows(dynamodb, table_names)
+    assert lock["active_action_id"] == second["pending_action_id"]
+
+
+def test_request_after_decline_creates_a_new_action(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    first = _propose()
+    decline_action(TECH_1, first["pending_action_id"], session_id=SESSION)
+    [lock] = lock_rows(dynamodb, table_names)
+    assert lock["released"] is True
+    second = _propose(now=NOW + timedelta(minutes=1))
+    assert second["pending_action_id"] != first["pending_action_id"]
+    statuses = {row["action_id"]: row["status"] for row in _pending(dynamodb, table_names)}
+    assert statuses == {
+        first["pending_action_id"]: "DECLINED",
+        second["pending_action_id"]: "PENDING",
+    }
+    [lock] = lock_rows(dynamodb, table_names)
+    assert lock["active_action_id"] == second["pending_action_id"]
+
+
+def test_request_after_approve_releases_the_lock(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    first = _propose()
+    approve_action(TECH_1, first["pending_action_id"], NOW, session_id=SESSION)
+    [lock] = lock_rows(dynamodb, table_names)
+    assert lock["released"] is True
+
+
+def test_another_technicians_lock_refuses_R2_and_writes_nothing(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    dynamodb.Table(table_names.pending_actions).put_item(
+        Item={
+            "action_id": "lock#ENG-3-10",
+            "active_action_id": "act-other",
+            "technician_id": TECH_1,
+            "machine_id": "ENG-3-10",
+            "expires_at": iso_z(NOW + timedelta(minutes=4)),
+            "ttl": int((NOW + timedelta(minutes=4)).timestamp()) + 3600,
+            "kind": "machine_lock",
+            "synthetic": True,
+        }
+    )
+    result = request_restart(TECH_2, "ENG-3-10", "TK-0011", "frozen", session_id=SESSION, now=NOW)
+    assert result == {"refused": True, "rule": "R2", "message": ALREADY_WAITING}
+    assert _pending(dynamodb, table_names) == []
+    [lock] = lock_rows(dynamodb, table_names)
+    assert lock["active_action_id"] == "act-other"
+    [entry] = audit.read(SESSION)
+    assert (entry.outcome, entry.rule) == ("refused", "R2")
+
+
+def test_refused_requests_write_neither_a_row_nor_a_lock(
+    dynamodb: Any, table_names: TableNames, fleet: Fleet
+):
+    request_restart(TECH_1, "ENG-3-05", "TK-0003", "frozen", session_id=SESSION, now=NOW)  # R4
+    request_restart(TECH_1, "ENG-2-08", "TK-0007", "slow", session_id=SESSION, now=NOW)  # R2
+    request_restart(TECH_1, "ENG-1-07", "TK-0011", "frozen", session_id=SESSION, now=NOW)  # R4
+    assert scan(dynamodb, table_names.pending_actions) == []

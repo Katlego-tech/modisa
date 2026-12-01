@@ -3,7 +3,8 @@
 They are called only when the technician presses Approve or Decline. Approve is the only code
 that changes a machine, and every check is a DynamoDB condition, not an `if` alone:
 
-- the action belongs to the signed-in technician and is PENDING (else R3);
+- the action belongs to the signed-in technician and is PENDING (else R3; a CANCELLED or
+  DECLINED action is never approved);
 - the server clock is before `expires_at` (else the action becomes EXPIRED and R12 is returned);
 - PENDING -> APPROVED and the machine -> restarting happen in ONE transaction, each with its
   condition, so a second press or a second tab loses (R3), and an action is never approved
@@ -66,6 +67,18 @@ def _set_status(action_id: str, identity: str, status: str, extra: str = "") -> 
         ConditionExpression="#st = :pending AND technician_id = :me" + extra,
         ExpressionAttributeNames={"#st": "status"},
         ExpressionAttributeValues={":new": status, ":pending": "PENDING", ":me": identity},
+    )
+
+
+def _release_lock(machine_id: str, action_id: str) -> None:
+    """Best effort: let the next proposal for this machine in. The lock also expires on its own."""
+    table = dynamodb_resource().Table(TableNames.from_env().pending_actions)
+    _conditional_update(
+        table,
+        Key={"action_id": f"lock#{machine_id}"},
+        UpdateExpression="SET released = :true",
+        ConditionExpression="active_action_id = :id",
+        ExpressionAttributeValues={":true": True, ":id": action_id},
     )
 
 
@@ -179,6 +192,7 @@ def approve_action(
         return _refused(session_id, "approve_action", "R2", NOT_FROZEN)
 
     machine_id = action["machine_id"]
+    _release_lock(machine_id, action_id)
     if not _finish_restart(machine, clock):
         entry = audit.write(session_id, "button", "approve_action", None, "failed")
         return {
@@ -202,9 +216,29 @@ def approve_action(
 def decline_action(identity: str, action_id: str, *, session_id: str) -> dict[str, Any]:
     """Mark a pending restart DECLINED; no machine is touched."""
     table = dynamodb_resource().Table(TableNames.from_env().pending_actions)
-    if _owned_pending(table, identity, action_id) is None or not _conditional_update(
+    action = _owned_pending(table, identity, action_id)
+    if action is None or not _conditional_update(
         table, **_set_status(action_id, identity, "DECLINED")
     ):
         return _refused(session_id, "decline_action", "R3", ACTION_NOT_PENDING)
+    _release_lock(action["machine_id"], action_id)
     entry = audit.write(session_id, "button", "decline_action", None, "DECLINED")
     return {"action_id": action_id, "status": "DECLINED", "audit_id": entry.audit_id}
+
+
+def cancel_action(identity: str, action_id: str, *, session_id: str, reason: str) -> dict[str, Any]:
+    """Stop a pending restart from the system side (for example after a guardrail stop).
+
+    PENDING -> CANCELLED, so Approve refuses it afterwards. No machine is touched.
+    """
+    table = dynamodb_resource().Table(TableNames.from_env().pending_actions)
+    action = _owned_pending(table, identity, action_id)
+    update = _set_status(action_id, identity, "CANCELLED")
+    update["UpdateExpression"] += ", cancel_reason = :reason"
+    update["ExpressionAttributeValues"][":reason"] = reason
+    if action is None or not _conditional_update(table, **update):
+        audit.write(session_id, "system", "cancel_action", "R3", "refused")
+        return dict(refuse("R3", ACTION_NOT_PENDING))
+    _release_lock(action["machine_id"], action_id)
+    entry = audit.write(session_id, "system", "cancel_action", None, "CANCELLED")
+    return {"action_id": action_id, "status": "CANCELLED", "audit_id": entry.audit_id}

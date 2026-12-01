@@ -100,12 +100,19 @@ class ModisaHooks(HookProvider):
         cancel = event.cancel_message
         if cancel is not None:
             if cancel.startswith(_DENIED):
-                parsed = _parse(cancel.removeprefix(_DENIED).strip())
+                parsed = _parse(cancel.removeprefix(_DENIED).strip()) or {}
                 rule = parsed.get("rule") if isinstance(parsed.get("rule"), str) else None
                 return ToolOutcome(name, True, rule, None, machine_id, "intervention")
-            return ToolOutcome(name, False, None, None, machine_id, "shape_check")
+            return ToolOutcome(name, False, None, None, machine_id, "shape_check", failed=True)
         content = event.result.get("content") or [{}]
-        parsed = _parse(str(content[0].get("text", "")))
+        text = _parse(str(content[0].get("text", "")))
+        parsed = text or {}
+        failed = (
+            event.exception is not None
+            or event.result.get("status") == "error"
+            or text is None
+            or "error" in parsed
+        )
         refused = parsed.get("refused") is True
         rule = parsed.get("rule") if refused and isinstance(parsed.get("rule"), str) else None
         pending = parsed.get("pending_action_id")
@@ -113,12 +120,13 @@ class ModisaHooks(HookProvider):
             pending = None
         if machine_id is None and isinstance(parsed.get("machine_id"), str):
             machine_id = parsed["machine_id"]
-        return ToolOutcome(name, refused, rule, pending, machine_id, "tool")
+        return ToolOutcome(name, refused, rule, pending, machine_id, "tool", failed=failed)
 
 
-def _parse(text: str) -> dict[str, Any]:
+def _parse(text: str) -> dict[str, Any] | None:
+    """The JSON object in a tool result's text, or None when it is anything else."""
     try:
         value = json.loads(text)
     except ValueError:
-        return {}
-    return value if isinstance(value, dict) else {}
+        return None
+    return value if isinstance(value, dict) else None

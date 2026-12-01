@@ -12,7 +12,7 @@ from agent import audit
 from agent.sdk_agent import ModisaAgent, build_agent
 from agent.store import TableNames
 from tests.agent.scripted import ScriptedModel, Step
-from tests.tools.helpers import NOW, TECH_1, TECH_2, machines_by_id, scan
+from tests.tools.helpers import NOW, TECH_1, TECH_2, machines_by_id, pending_rows
 
 __all__ = [
     "NOW",
@@ -39,7 +39,7 @@ class AgentEnv:
         return machines_by_id(self.dynamodb, self.names)
 
     def pending(self) -> list[dict[str, Any]]:
-        return scan(self.dynamodb, self.names.pending_actions)
+        return pending_rows(self.dynamodb, self.names)
 
     def audit(self, *, event: str | None = None, tool: str | None = None) -> list[audit.AuditEntry]:
         rows = audit.read(SESSION)

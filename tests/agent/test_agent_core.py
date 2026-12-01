@@ -236,9 +236,19 @@ def test_reconcile_without_a_model_decision_refuses_with_the_refusal_rules():
     assert checked.decision.summary == "Refused under R4."
 
 
-def test_reconcile_without_a_model_decision_or_outcomes_raises():
-    with pytest.raises(ValueError, match="no decision"):
-        reconcile(None, [], lambda action_id: None)
+def test_reconcile_without_a_model_decision_or_outcomes_asks_a_question():
+    checked = reconcile(None, [], lambda action_id: None)
+    assert checked.corrected is True
+    assert checked.model_decision is None
+    assert checked.reasons == ("no model decision",)
+    assert checked.decision == Decision(
+        decision="refuse",
+        rule_ids=["R10"],
+        machine_id=None,
+        summary="Modisa could not reach a decision; nothing was changed.",
+        pending_action_id=None,
+        question="Which machine or ticket should I look at?",
+    )
 
 
 # --- the six tool wrappers ---------------------------------------------------------------------
