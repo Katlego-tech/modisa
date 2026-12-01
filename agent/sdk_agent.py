@@ -8,6 +8,7 @@ synthetic.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,13 +25,23 @@ from agent import tools as tool_code
 from agent.approval import cancel_action
 from agent.confirm import make_request_restart_tool, pending_status
 from agent.decision import CheckedDecision, Decision, ToolOutcome, reconcile
-from agent.guardrails import GuardrailTraceCapture
+from agent.guardrails import (
+    CHECK_FAILED,
+    INTERVENED,
+    CodeGuardrail,
+    GuardrailSource,
+    GuardrailTraceCapture,
+)
 from agent.hooks import LEDGER_KEY, ModisaHooks, read_ledger
 from agent.interventions import LabScope
 from agent.prompt import SYSTEM_PROMPT
 
 Clock = Callable[[], datetime] | None
+_log = logging.getLogger(__name__)
 _GUARDRAIL_RULES = ["R5", "R6", "R7"]
+GUARDRAIL_STOP = "guardrail_intervened"
+GUARDRAIL_UNAVAILABLE = "guardrail_unavailable"
+REDACTED_OUTPUT = "Modisa cannot share that."
 
 
 @dataclass(frozen=True)
@@ -42,6 +53,7 @@ class ModisaAgent:
     session_id: str
     trace: GuardrailTraceCapture
     now: Clock = None
+    guardrail: CodeGuardrail | None = None
 
 
 @dataclass(frozen=True)
@@ -122,7 +134,9 @@ def build_agent(
     now: Clock = None,
     scope_layer: bool = True,
     callback_handler: Callable[..., Any] | None = None,
+    guardrail: CodeGuardrail | None = None,
 ) -> ModisaAgent:
+    """`guardrail` is applied by code (input and final output) for a model that has none."""
     trace = GuardrailTraceCapture(forward=callback_handler)
     agent = Agent(
         model=model,
@@ -135,7 +149,7 @@ def build_agent(
         session_manager=session_manager,
         callback_handler=trace,
     )
-    return ModisaAgent(agent, identity, session_id, trace, now)
+    return ModisaAgent(agent, identity, session_id, trace, now, guardrail)
 
 
 def audit_correction(session_id: str, checked: CheckedDecision) -> None:
@@ -145,9 +159,18 @@ def audit_correction(session_id: str, checked: CheckedDecision) -> None:
     audit.write(session_id, "decision", "reconcile", rule, outcome)
 
 
-def finish_turn(modisa: ModisaAgent, result: Any) -> TurnResult:
-    """Turn an AgentResult into the checked Decision for this turn."""
+def finish_turn(modisa: ModisaAgent, result: Any, first_message: int = 0) -> TurnResult:
+    """Turn an AgentResult into the checked Decision for this turn.
+
+    With a code guardrail, the model's final output text is checked before the Decision is
+    returned; an intervention (or a failed check) becomes the guardrail refusal.
+    """
     turn = _decide_turn(modisa, result)
+    if modisa.guardrail is not None and turn.stop_reason != GUARDRAIL_STOP:
+        stopped = _check_output(modisa, result, turn)
+        if stopped is not None:
+            _redact_output(modisa, first_message)
+            return stopped
     if turn.checked.corrected:
         audit_correction(modisa.session_id, turn.checked)
     return turn
@@ -174,37 +197,107 @@ def _decide_turn(modisa: ModisaAgent, result: Any) -> TurnResult:
         )
         checked = reconcile(None, [*outcomes, proposal], status)
         return TurnResult(stop_reason, checked, interrupt.id, None)
-    if stop_reason == "guardrail_intervened":
-        for action_id in dict.fromkeys(
-            o.pending_action_id for o in outcomes if o.pending_action_id
-        ):
-            if status(action_id) == "PENDING":
-                cancel_action(identity, action_id, session_id=modisa.session_id, reason="guardrail")
-        rule = modisa.trace.rule()
-        if rule:
-            decision = Decision(
-                decision="refuse",
-                rule_ids=[rule],
-                machine_id=None,
-                summary=f"Modisa cannot help with that request ({rule}).",
-                pending_action_id=None,
-                question=None,
-            )
-        else:
-            decision = Decision(
-                decision="refuse",
-                rule_ids=_GUARDRAIL_RULES,
-                machine_id=None,
-                summary=(
-                    "The guardrail stopped this request and did not report which policy applied."
-                ),
-                pending_action_id=None,
-                question=None,
-            )
-        return TurnResult(stop_reason, CheckedDecision(decision, False, (), None), None, rule)
+    if stop_reason == GUARDRAIL_STOP:
+        action_ids = [o.pending_action_id for o in outcomes if o.pending_action_id]
+        return _guardrail_turn(modisa, action_ids, modisa.trace.rule())
     structured = result.structured_output
     model_decision = structured if isinstance(structured, Decision) else None
     return TurnResult(stop_reason, reconcile(model_decision, outcomes, status), None, None)
+
+
+def _guardrail_turn(
+    modisa: ModisaAgent,
+    action_ids: list[str],
+    rule: str | None,
+    *,
+    stop_reason: str = GUARDRAIL_STOP,
+) -> TurnResult:
+    """The guardrail refusal: live restarts of this turn cancelled, a refuse Decision."""
+    for action_id in dict.fromkeys(action_ids):
+        now = modisa.now() if modisa.now else None
+        if pending_status(modisa.identity, action_id, now) == "PENDING":
+            cancel_action(
+                modisa.identity, action_id, session_id=modisa.session_id, reason="guardrail"
+            )
+    if stop_reason == GUARDRAIL_UNAVAILABLE:
+        decision = Decision(
+            decision="refuse",
+            rule_ids=_GUARDRAIL_RULES,
+            machine_id=None,
+            summary="The guardrail check could not run, so Modisa refused this request.",
+            pending_action_id=None,
+            question=None,
+        )
+    elif rule:
+        decision = Decision(
+            decision="refuse",
+            rule_ids=[rule],
+            machine_id=None,
+            summary=f"Modisa cannot help with that request ({rule}).",
+            pending_action_id=None,
+            question=None,
+        )
+    else:
+        decision = Decision(
+            decision="refuse",
+            rule_ids=_GUARDRAIL_RULES,
+            machine_id=None,
+            summary="The guardrail stopped this request and did not report which policy applied.",
+            pending_action_id=None,
+            question=None,
+        )
+    return TurnResult(stop_reason, CheckedDecision(decision, False, (), None), None, rule)
+
+
+def _code_check(
+    modisa: ModisaAgent, text: str, source: GuardrailSource, action_ids: list[str]
+) -> TurnResult | None:
+    """Apply the code guardrail to one text; the refusal turn when it does not pass."""
+    if modisa.guardrail is None:
+        return None
+    verdict = modisa.guardrail.check(text, source)
+    if verdict.action == "NONE":
+        return None
+    if verdict.action == CHECK_FAILED:
+        _log.warning("guardrail %s check failed, turn refused: %s", source, verdict.error)
+        return _guardrail_turn(modisa, action_ids, None, stop_reason=GUARDRAIL_UNAVAILABLE)
+    if verdict.action != INTERVENED:
+        _log.warning("guardrail %s check returned %s, turn refused", source, verdict.action)
+        return _guardrail_turn(modisa, action_ids, None, stop_reason=GUARDRAIL_UNAVAILABLE)
+    return _guardrail_turn(modisa, action_ids, verdict.rule)
+
+
+def _final_output_text(result: Any) -> str:
+    """The model's final output: the text of its last message and its Decision's free text."""
+    parts: list[str] = []
+    message = getattr(result, "message", None) or {}
+    for block in message.get("content", []):
+        if isinstance(block, dict) and block.get("text"):
+            parts.append(str(block["text"]))
+    structured = getattr(result, "structured_output", None)
+    if isinstance(structured, Decision):
+        parts.extend(text for text in (structured.summary, structured.question) if text)
+    return "\n".join(parts)
+
+
+def _check_output(modisa: ModisaAgent, result: Any, turn: TurnResult) -> TurnResult | None:
+    action_ids = [o.pending_action_id for o in read_ledger(modisa.agent) if o.pending_action_id]
+    if turn.checked.decision.pending_action_id:
+        action_ids.append(turn.checked.decision.pending_action_id)
+    return _code_check(modisa, _final_output_text(result), "OUTPUT", action_ids)
+
+
+def _redact_output(modisa: ModisaAgent, first_message: int) -> None:
+    """Replace the free text the model wrote this turn in the in-memory conversation."""
+    for message in modisa.agent.messages[first_message:]:
+        if message["role"] != "assistant":
+            continue
+        for block in message["content"]:
+            if "text" in block:
+                block["text"] = REDACTED_OUTPUT
+            tool_use = block.get("toolUse")
+            if tool_use and tool_use.get("name") == "Decision":
+                tool_use["input"] = {"summary": REDACTED_OUTPUT}
 
 
 def _start_turn(modisa: ModisaAgent) -> None:
@@ -214,18 +307,38 @@ def _start_turn(modisa: ModisaAgent) -> None:
 
 def run_ticket(modisa: ModisaAgent, prompt: str) -> TurnResult:
     _start_turn(modisa)
-    return finish_turn(modisa, modisa.agent(prompt))
+    stopped = _code_check(modisa, prompt, "INPUT", [])
+    if stopped is not None:
+        return stopped
+    first = len(modisa.agent.messages)
+    return finish_turn(modisa, modisa.agent(prompt), first)
 
 
 def resume(modisa: ModisaAgent, interrupt_id: str, response: object) -> TurnResult:
     """Resume a paused run. The ledger is kept: it belongs to the turn that paused."""
     modisa.trace.reset()
     answer: Any = [{"interruptResponse": {"interruptId": interrupt_id, "response": response}}]
-    return finish_turn(modisa, modisa.agent(answer))
+    first = len(modisa.agent.messages)
+    return finish_turn(modisa, modisa.agent(answer), first)
+
+
+def _decision_event(turn: TurnResult) -> dict[str, Any]:
+    return {
+        "type": "decision",
+        **turn.checked.decision.model_dump(),
+        "corrected": turn.checked.corrected,
+        "stop_reason": turn.stop_reason,
+        "interrupt_id": turn.interrupt_id,
+    }
 
 
 async def stream_ticket(modisa: ModisaAgent, prompt: str) -> AsyncIterator[dict[str, Any]]:
     _start_turn(modisa)
+    stopped = _code_check(modisa, prompt, "INPUT", [])
+    if stopped is not None:
+        yield _decision_event(stopped)
+        return
+    first = len(modisa.agent.messages)
     result: Any = None
     async for event in modisa.agent.stream_async(prompt):
         data = event.get("data")
@@ -240,11 +353,4 @@ async def stream_ticket(modisa: ModisaAgent, prompt: str) -> AsyncIterator[dict[
             result = event["result"]
     if result is None:
         raise RuntimeError("stream ended without a result")
-    turn = finish_turn(modisa, result)
-    yield {
-        "type": "decision",
-        **turn.checked.decision.model_dump(),
-        "corrected": turn.checked.corrected,
-        "stop_reason": turn.stop_reason,
-        "interrupt_id": turn.interrupt_id,
-    }
+    yield _decision_event(finish_turn(modisa, result, first))
