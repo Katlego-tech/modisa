@@ -3,6 +3,7 @@
   "context": {
     "modisa:region": "eu-north-1",
     "modisa:prefix": "modisa-",
-    "modisa:modelId": "eu.anthropic.claude-sonnet-5-5"
+    "modisa:modelId": "eu.anthropic.claude-sonnet-5-5",
+    "modisa:allowedOrigins": ["http://localhost:5173"]
   }
 }
