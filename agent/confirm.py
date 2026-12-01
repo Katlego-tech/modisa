@@ -16,6 +16,7 @@ from strands import tool
 from strands.types.tools import AgentTool, ToolContext
 
 from agent.approval import decline_action
+from agent.clock import parse_iso_z, server_now
 from agent.store import TableNames, dynamodb_resource
 from agent.tools.actions import request_restart as propose_restart
 from agent.tools.lookups import valid_id
@@ -29,6 +30,7 @@ _NOTES = {
     ),
     "APPROVED": "The approve step ran; the technician pressed Approve.",
     "DECLINED": "The technician declined. Nothing changed.",
+    "EXPIRED": "The request expired after 5 minutes. Nothing changed; ask again.",
 }
 
 
@@ -37,7 +39,7 @@ def is_decline(response: object) -> bool:
     return isinstance(response, dict) and response == DECLINE_RESPONSE
 
 
-def pending_status(identity: str, action_id: str) -> str | None:
+def pending_status(identity: str, action_id: str, now: datetime | None = None) -> str | None:
     """The PendingActions row status for this technician, or None."""
     if not valid_id(action_id):
         return None
@@ -45,7 +47,10 @@ def pending_status(identity: str, action_id: str) -> str | None:
     item = table.get_item(Key={"action_id": action_id}, ConsistentRead=True).get("Item")
     if not item or item.get("technician_id") != identity:
         return None
-    return str(item["status"])
+    status = str(item["status"])
+    if status == "PENDING" and server_now(now) >= parse_iso_z(str(item["expires_at"])):
+        return "EXPIRED"  # past its 5 minutes (R12); the approve step would refuse it
+    return status
 
 
 def make_request_restart_tool(
@@ -90,7 +95,7 @@ def make_request_restart_tool(
         )
         if is_decline(response):
             decline_action(identity, action_id, session_id=session_id)
-        status = pending_status(identity, action_id) or "UNKNOWN"
+        status = pending_status(identity, action_id, now() if now else None) or "UNKNOWN"
         return {
             "pending_action_id": action_id,
             "machine_id": result["machine_id"],

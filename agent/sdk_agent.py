@@ -39,6 +39,7 @@ class ModisaAgent:
     identity: str
     session_id: str
     trace: GuardrailTraceCapture
+    now: Clock = None
 
 
 @dataclass(frozen=True)
@@ -132,7 +133,7 @@ def build_agent(
         session_manager=session_manager,
         callback_handler=trace,
     )
-    return ModisaAgent(agent, identity, session_id, trace)
+    return ModisaAgent(agent, identity, session_id, trace, now)
 
 
 def finish_turn(modisa: ModisaAgent, result: Any) -> TurnResult:
@@ -140,7 +141,7 @@ def finish_turn(modisa: ModisaAgent, result: Any) -> TurnResult:
     identity = modisa.identity
 
     def status(action_id: str) -> str | None:
-        return pending_status(identity, action_id)
+        return pending_status(identity, action_id, modisa.now() if modisa.now else None)
 
     stop_reason = str(result.stop_reason)
     outcomes = read_ledger(modisa.agent)

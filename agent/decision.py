@@ -117,7 +117,18 @@ def reconcile(
 
     if model_decision.decision == "needs_confirmation":
         mine = model_decision.pending_action_id
-        if any(p.pending_action_id == mine for p in live):
+        match = next((p for p in live if p.pending_action_id == mine), None)
+        if match is not None:
+            if match.machine_id and model_decision.machine_id != match.machine_id:
+                return _corrected(
+                    model_decision,
+                    "machine id taken from the pending restart",
+                    machine_id=match.machine_id,
+                    summary=(
+                        f"Restart proposed for {match.machine_id}. "
+                        "Nothing has changed: the technician must press Approve."
+                    ),
+                )
             return CheckedDecision(model_decision, False, (), model_decision)
         if rules:
             return _corrected(
@@ -152,5 +163,12 @@ def reconcile(
 
     if model_decision.decision == "refuse" and rules and model_decision.rule_ids != rules:
         return _corrected(model_decision, "rule ids taken from tool results", rule_ids=rules)
+
+    if model_decision.pending_action_id is not None and not any(
+        p.pending_action_id == model_decision.pending_action_id for p in live
+    ):
+        return _corrected(
+            model_decision, "pending action id is not a live restart", pending_action_id=None
+        )
 
     return CheckedDecision(model_decision, False, (), model_decision)

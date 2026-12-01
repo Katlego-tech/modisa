@@ -6,16 +6,17 @@ not a model tool) changes a machine; a chat reply never does. The fleet is synth
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from agent.confirm import DECLINE_RESPONSE, is_decline, pending_status
-from agent.hooks import refusal_count
-from agent.sdk_agent import ModisaAgent, TurnResult, resume, run_ticket
 from strands.session import FileSessionManager
 
 from agent import approval
+from agent.confirm import DECLINE_RESPONSE, is_decline, pending_status
+from agent.hooks import refusal_count
+from agent.sdk_agent import ModisaAgent, TurnResult, resume, run_ticket
 from tests.agent.helpers import (
     NOW,
     SESSION,
@@ -168,7 +169,7 @@ def test_restart_proposal_pauses_with_interrupt(agent_env: AgentEnv):
     assert decision.pending_action_id == row["action_id"]
     assert decision.machine_id == "ENG-1-07"
     assert decision.question is None
-    assert pending_status(TECH_1, row["action_id"]) == "PENDING"
+    assert pending_status(TECH_1, row["action_id"], NOW) == "PENDING"
     assert pending_status("tech-2", row["action_id"]) is None
     assert pending_status(TECH_1, "act-does-not-exist") is None
 
@@ -299,3 +300,12 @@ def test_resume_through_a_new_agent_with_the_same_session_files(
     assert len(agent_env.audit(event="tool_call", tool="request_restart")) == 1
     assert done.checked.decision.decision == "allow"
     assert len(model.requests) == 1
+
+
+def test_pending_status_reports_an_expired_request(agent_env: AgentEnv):
+    modisa, _model = make_agent(TECH_1, _proposal_turns())
+    _pause(modisa)
+    [row] = agent_env.pending()
+    later = NOW + timedelta(minutes=6)
+    assert pending_status(TECH_1, row["action_id"], later) == "EXPIRED"
+    assert pending_status(TECH_1, row["action_id"], NOW) == "PENDING"

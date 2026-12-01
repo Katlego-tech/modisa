@@ -11,11 +11,11 @@ import json
 from typing import Any
 
 import pytest
-from agent.decision import CheckedDecision, Decision, ToolOutcome, reconcile
-from agent.sdk_agent import make_tools, run_ticket, stream_ticket
 from pydantic import ValidationError
 from strands import Agent
 
+from agent.decision import CheckedDecision, Decision, ToolOutcome, reconcile
+from agent.sdk_agent import make_tools, run_ticket, stream_ticket
 from agent.tools import MODEL_TOOL_NAMES
 from tests.agent.helpers import (
     NOW,
@@ -463,3 +463,28 @@ def test_stream_ticket_yields_text_tool_and_a_final_decision(agent_env: AgentEnv
     assert "".join(e["delta"] for e in events if e["type"] == "text") == "Checking."
     assert [e["name"] for e in events if e["type"] == "tool"] == ["get_machine_status"]
     json.dumps(events[-1])
+
+
+def test_reconcile_drops_a_pending_id_that_is_not_a_live_restart():
+    model = Decision(**fields("allow", rule_ids=["R1"], pending_action_id="act-invented"))
+    checked = reconcile(model, [], lambda _id: None)
+    assert checked.corrected is True
+    assert checked.decision.decision == "allow"
+    assert checked.decision.pending_action_id is None
+
+
+def test_reconcile_takes_the_machine_id_from_the_pending_restart():
+    proposal = ToolOutcome("request_restart", False, None, "act-1", "ENG-1-07", "tool")
+    model = Decision(
+        **fields(
+            "needs_confirmation",
+            rule_ids=["R2", "R3"],
+            machine_id="ENG-1-09",
+            summary="Restart ENG-1-09.",
+            pending_action_id="act-1",
+        )
+    )
+    checked = reconcile(model, [proposal], lambda _id: "PENDING")
+    assert checked.corrected is True
+    assert checked.decision.machine_id == "ENG-1-07"
+    assert "ENG-1-09" not in checked.decision.summary
