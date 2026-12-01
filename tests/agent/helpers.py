@@ -77,12 +77,15 @@ def make_agent(
     scope_layer: bool = True,
     session_manager: Any = None,
     callback_handler: Any = None,
+    guardrail: Any = None,
 ) -> tuple[ModisaAgent, ScriptedModel]:
     """A Modisa agent over the scripted stand-in, with the clock pinned to NOW."""
     model = ScriptedModel(turns)
     extra: dict[str, Any] = {}
     if callback_handler is not None:
         extra["callback_handler"] = callback_handler
+    if guardrail is not None:
+        extra["guardrail"] = guardrail
     modisa = build_agent(
         identity,
         model,
