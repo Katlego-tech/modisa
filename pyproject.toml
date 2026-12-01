@@ -10,6 +10,7 @@ dependencies = [
     "cryptography==50.0.2",
     "PyJWT[crypto]==2.15.1",
     "pydantic==2.14.4",
+    "strands-agents==1.68.0",
 ]
 
 [dependency-groups]
@@ -47,4 +48,7 @@ venv = ".venv"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-ra"
+addopts = "-ra -m 'not aws'"
+markers = [
+    "aws: calls a real AWS service (no model); run with -m aws and real credentials",
+]
