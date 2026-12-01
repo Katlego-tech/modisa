@@ -10,7 +10,7 @@ dependencies = [
     "cryptography==50.0.2",
     "PyJWT[crypto]==2.15.1",
     "pydantic==2.14.4",
-    "strands-agents==1.68.0",
+    "strands-agents[openai]==1.68.0",
 ]
 
 [dependency-groups]
@@ -52,7 +52,8 @@ venv = ".venv"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-ra -m 'not aws'"
+addopts = "-ra -m 'not aws and not live'"
 markers = [
     "aws: calls a real AWS service (no model); run with -m aws and real credentials",
+    "live: calls a real model provider; run with -m live and the provider key in the environment",
 ]
