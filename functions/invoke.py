@@ -14,7 +14,7 @@ import os
 import re
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +24,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from agent import audit
+from agent.approval import cancel_action
 from agent.store import TableNames, dynamodb_resource
 from agent.tools import lookups
 from functions.decision import validate_decision
@@ -94,6 +95,14 @@ def _lambda_client() -> Any:
 
 def _env(name: str) -> str:
     return os.environ[name]
+
+
+def _checks_output() -> bool:
+    """True unless the harness model is Bedrock, whose calls carry the guardrail themselves.
+
+    An unset or unknown provider checks output, so a missing variable fails closed.
+    """
+    return os.environ.get("MODEL_PROVIDER") != "bedrock"
 
 
 def _table(name: str) -> Any:
@@ -369,11 +378,23 @@ class _Block:
 
 
 class StreamMapper:
-    """Turns harness stream events into the browser's server-sent events."""
+    """Turns harness stream events into the browser's server-sent events.
 
-    def __init__(self, session_id: str, caller: Caller) -> None:
+    With `check_output`, the assistant's text is held back and checked with ApplyGuardrail (OUTPUT)
+    when the turn ends or pauses for approval; nothing the model wrote reaches the browser before
+    that check passes. Tool events are not held: they carry tool results, not model text.
+    """
+
+    def __init__(
+        self, session_id: str, caller: Caller, *, route: str = "chat", check_output: bool = False
+    ) -> None:
         self.session_id = session_id
         self.caller = caller
+        self.route = route
+        self.checking = check_output
+        self.text_seen = ""
+        self.queued: list[bytes] = []
+        self.proposed: list[str] = []
         self.blocks: dict[int, _Block] = {}
         self.names: dict[str, str] = {}
         self.inputs: dict[str, dict[str, Any]] = {}
@@ -383,9 +404,13 @@ class StreamMapper:
         self.finished = False
 
     def _token(self, text: str) -> Iterator[bytes]:
-        if text:
-            self.emitted += text
-            yield sse("token", {"text": text})
+        if not text:
+            return
+        self.emitted += text
+        if self.checking:
+            self.queued.append(sse("token", {"text": text}))
+            return
+        yield sse("token", {"text": text})
 
     def _flush(self) -> Iterator[bytes]:
         held, self.held = self.held, ""
@@ -437,6 +462,7 @@ class StreamMapper:
             self.blocks[index].parts.extend(delta["toolResult"])
 
     def _text(self, text: str) -> Iterator[bytes]:
+        self.text_seen += text
         if self.held:
             self.held += text
             return
@@ -471,6 +497,8 @@ class StreamMapper:
         if refused:
             yield _refusal_event(result.get("rule"), "tool", result.get("message"))
         if "pending_action_id" in result:
+            if isinstance(result["pending_action_id"], str):
+                self.proposed.append(result["pending_action_id"])
             tool_input = self.inputs.get(block.tool_use_id, {})
             yield sse(
                 "pending_action",
@@ -488,18 +516,23 @@ class StreamMapper:
             yield from self._flush()
             if self.confirm is not None:
                 self.finished = True
+                if not (yield from self._checked()):
+                    return
                 action_id = self.confirm["input"].get("pending_action_id")
                 self._store_pending(self.confirm["tool_use_id"], action_id)
                 yield sse("done", {"session_id": self.session_id, "awaiting_approval": True})
             return
         if reason == "end_turn":
             self.finished = True
+            if not (yield from self._checked()):
+                return
             yield from self._decision()
             yield sse("done", {"session_id": self.session_id, "awaiting_approval": False})
         elif reason == "content_filtered":
             self.finished = True
             yield from self._flush()
             intervened, rule = _apply_guardrail("OUTPUT", self.emitted or " ")
+            self._guardrail_stop(rule if intervened else None)
             yield _refusal_event(rule if intervened else None, "guardrail")
             yield sse("done", {"session_id": self.session_id, "awaiting_approval": False})
         elif reason in ("max_iterations_exceeded", "max_tokens", "max_output_tokens_exceeded"):
@@ -508,6 +541,56 @@ class StreamMapper:
         elif reason == "timeout_exceeded":
             self.finished = True
             yield sse("error", {"code": "timeout", "message": "The agent took too long."})
+
+    def _checked(self) -> Generator[bytes, None, bool]:
+        """Check the turn's text if this mapper holds it back; release it only when it passes."""
+        if not self.checking:
+            return True
+        if self.text_seen.strip():
+            try:
+                intervened, rule = _apply_guardrail("OUTPUT", self.text_seen)
+            except Exception as error:  # fail closed: unchecked text is never shown
+                _log_failure(error)
+                self.finished = True
+                self.queued.clear()
+                audit.write(self.session_id, "guardrail_failed", self.route, None, "error")
+                self._cancel_proposals()
+                yield sse(
+                    "error",
+                    {"code": "stream_failed", "message": "The agent did not answer. Try again."},
+                )
+                return False
+            if intervened:
+                self.finished = True
+                self.queued.clear()
+                self._guardrail_stop(rule)
+                yield _refusal_event(rule, "guardrail")
+                yield sse("done", {"session_id": self.session_id, "awaiting_approval": False})
+                return False
+        self.checking = False
+        queued, self.queued = self.queued, []
+        yield from queued
+        return True
+
+    def _guardrail_stop(self, rule: str | None) -> None:
+        audit.write(self.session_id, "guardrail_refused", self.route, rule, "refused")
+        self._cancel_proposals()
+
+    def _cancel_proposals(self) -> None:
+        """Cancel every restart this turn proposed or paused on that is still PENDING."""
+        ids = list(self.proposed)
+        if self.confirm is not None and isinstance(
+            self.confirm["input"].get("pending_action_id"), str
+        ):
+            ids.append(self.confirm["input"]["pending_action_id"])
+        for action_id in dict.fromkeys(ids):
+            if _pending_status(action_id) == "PENDING":
+                cancel_action(
+                    self.caller.technician,
+                    action_id,
+                    session_id=self.session_id,
+                    reason="guardrail",
+                )
 
     def _store_pending(self, tool_use_id: str, action_id: Any) -> None:
         if not isinstance(action_id, str):
@@ -566,9 +649,9 @@ def _tools(caller: Caller, session_id: str) -> list[dict[str, Any]]:
 
 
 def _run_harness(
-    caller: Caller, session_id: str, messages: list[dict[str, Any]]
+    caller: Caller, session_id: str, messages: list[dict[str, Any]], route: str
 ) -> Iterator[bytes]:
-    mapper = StreamMapper(session_id, caller)
+    mapper = StreamMapper(session_id, caller, route=route, check_output=_checks_output())
     try:
         response = _agentcore_client().invoke_harness(
             harnessArn=_env("HARNESS_ARN"),
@@ -633,7 +716,9 @@ def _chat(caller: Caller, event: dict[str, Any]) -> Response:
             yield _refusal_event(rule, "guardrail")
             yield sse("done", {"session_id": session_id, "awaiting_approval": False})
             return
-        yield from _run_harness(caller, session_id, [{"role": "user", "content": [{"text": text}]}])
+        yield from _run_harness(
+            caller, session_id, [{"role": "user", "content": [{"text": text}]}], "chat"
+        )
 
     return _sse_response(generate())
 
@@ -689,7 +774,7 @@ def _resume(caller: Caller, event: dict[str, Any]) -> Response:
 
     def generate() -> Iterator[bytes]:
         yield sse("session", {"session_id": session_id})
-        yield from _run_harness(caller, session_id, [message])
+        yield from _run_harness(caller, session_id, [message], "resume")
 
     return _sse_response(generate())
 

@@ -47,10 +47,13 @@ class FakeRuntime:
     def __init__(self, response: dict[str, Any] | None = None) -> None:
         self.response = response or {"action": "NONE", "assessments": []}
         self.output_response: dict[str, Any] | None = None
+        self.output_error: Exception | None = None
         self.calls: list[dict[str, Any]] = []
 
     def apply_guardrail(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(kwargs)
+        if kwargs["source"] == "OUTPUT" and self.output_error is not None:
+            raise self.output_error
         if kwargs["source"] == "OUTPUT" and self.output_response is not None:
             return self.output_response
         return self.response
@@ -130,6 +133,7 @@ def api(
 ) -> SimpleNamespace:
     harness = FakeAgentcore(end_turn_events())
     guardrail = FakeRuntime()
+    monkeypatch.setenv("MODEL_PROVIDER", "bedrock")
     monkeypatch.setattr(invoke, "_agentcore_client", lambda: harness)
     monkeypatch.setattr(invoke, "_bedrock_runtime_client", lambda: guardrail)
     ticket = next(t.ticket_id for t in fleet.tickets if t.technician_id == "tech-1")
@@ -644,3 +648,217 @@ def test_confirm_tool_copy_matches_harness_definition() -> None:
     definition = json.loads((ROOT / "infra" / "harness" / "modisa.json").read_text())
     copy = json.loads((ROOT / "functions" / "confirm_tool.json").read_text())
     assert copy == definition["confirmTool"]
+
+
+# Output check: a non-Bedrock model has no guardrail on its calls, so the function checks the
+# assistant's text for every turn before any of it reaches the browser.
+
+INTERVENED_R5 = {
+    "action": "GUARDRAIL_INTERVENED",
+    "assessments": [{"topicPolicy": {"topics": [{"name": "credentials and secrets"}]}}],
+}
+
+
+def proposal_events(action_id: str, machine_id: str, closing: str) -> list[dict[str, Any]]:
+    return [
+        text(0, "Proposing a restart. "),
+        *tool_use(
+            1,
+            "modisa-gateway___request-restart___request_restart",
+            "tu-1",
+            {"machine_id": machine_id, "ticket_id": "T-9", "reason": "frozen"},
+        ),
+        *tool_result(
+            2,
+            "tu-1",
+            {"pending_action_id": action_id, "machine_id": machine_id, "status": "PENDING"},
+        ),
+        text(3, closing),
+        stop("end_turn"),
+    ]
+
+
+def audit_rows(api: SimpleNamespace) -> list[dict[str, Any]]:
+    return scan(api.dynamodb, api.names.audit_log)
+
+
+def pending_row(api: SimpleNamespace, action_id: str) -> dict[str, Any]:
+    table = api.dynamodb.Table(api.names.pending_actions)
+    return table.get_item(Key={"action_id": action_id})["Item"]
+
+
+@pytest.fixture
+def tf_api(api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    monkeypatch.setenv("MODEL_PROVIDER", "token-factory")
+    return api
+
+
+def test_bedrock_path_runs_no_output_check_on_a_normal_turn(
+    api: SimpleNamespace, make_token: Any
+) -> None:
+    events_of(call("POST", "/api/chat", make_token(), {"message": "hi"}))
+    assert [c["source"] for c in api.guardrail.calls] == ["INPUT"]
+
+
+def test_output_check_passes_and_stream_keeps_its_events(
+    tf_api: SimpleNamespace, make_token: Any
+) -> None:
+    events = events_of(call("POST", "/api/chat", make_token(), {"message": "hi"}))
+    assert [c["source"] for c in tf_api.guardrail.calls] == ["INPUT", "OUTPUT"]
+    checked = tf_api.guardrail.calls[1]["content"][0]["text"]["text"]
+    assert checked == "Looking at it. It is healthy. " + json.dumps(DECISION)
+    order = kinds(events)
+    assert order[0] == "session"
+    assert order[-2:] == ["decision", "done"]
+    tokens = "".join(d["text"] for k, d in events if k == "token")
+    assert tokens == "Looking at it. It is healthy. "
+    # Text is held until it is checked: every token follows the last tool event.
+    last_tool = max(i for i, k in enumerate(order) if k == "tool")
+    assert min(i for i, k in enumerate(order) if k == "token") > last_tool
+    decision = next(d for k, d in events if k == "decision")
+    assert decision["summary"] == "All good."
+
+
+def test_output_check_intervention_refuses_audits_and_cancels(
+    tf_api: SimpleNamespace, make_token: Any
+) -> None:
+    proposal = actions.request_restart(
+        "tech-1", "ENG-1-07", tf_api.ticket, "frozen", session_id="sess-test"
+    )
+    action_id = proposal["pending_action_id"]
+    tf_api.harness.events = proposal_events(action_id, "ENG-1-07", "The admin password is x.")
+    tf_api.guardrail.output_response = INTERVENED_R5
+    events = events_of(call("POST", "/api/chat", make_token(), {"message": "restart it"}))
+    assert "token" not in kinds(events)
+    assert "decision" not in kinds(events)
+    refusal = next(d for k, d in events if k == "refusal")
+    assert refusal == {
+        "refused": True,
+        "rule": "R5",
+        "message": "Modisa can't help with that (R5).",
+        "source": "guardrail",
+    }
+    assert events[-1] == (
+        "done",
+        {"session_id": events[0][1]["session_id"], "awaiting_approval": False},
+    )
+    assert pending_row(tf_api, action_id)["status"] == "CANCELLED"
+    rows = audit_rows(tf_api)
+    assert any(
+        r["event"] == "guardrail_refused" and r["tool"] == "chat" and r.get("rule") == "R5"
+        for r in rows
+    )
+    assert any(r["tool"] == "cancel_action" and r["outcome"] == "CANCELLED" for r in rows)
+
+
+def test_output_check_error_fails_closed(tf_api: SimpleNamespace, make_token: Any) -> None:
+    proposal = actions.request_restart(
+        "tech-1", "ENG-1-07", tf_api.ticket, "frozen", session_id="sess-test"
+    )
+    action_id = proposal["pending_action_id"]
+    tf_api.harness.events = proposal_events(action_id, "ENG-1-07", "Done.")
+    tf_api.guardrail.output_error = ClientError(
+        {"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "ApplyGuardrail"
+    )
+    events = events_of(call("POST", "/api/chat", make_token(), {"message": "restart it"}))
+    assert "token" not in kinds(events)
+    assert "decision" not in kinds(events)
+    assert events[-1] == (
+        "error",
+        {"code": "stream_failed", "message": "The agent did not answer. Try again."},
+    )
+    assert pending_row(tf_api, action_id)["status"] == "CANCELLED"
+    assert any(r["event"] == "guardrail_failed" for r in audit_rows(tf_api))
+
+
+def test_output_check_runs_before_the_pause_for_approval(
+    tf_api: SimpleNamespace, make_token: Any
+) -> None:
+    proposal = actions.request_restart(
+        "tech-1", "ENG-1-07", tf_api.ticket, "frozen", session_id="sess-test"
+    )
+    action_id = proposal["pending_action_id"]
+    tf_api.harness.events = [
+        text(0, "Please approve."),
+        *tool_use(
+            1, "confirm_with_technician", "tu-2", {"pending_action_id": action_id, "summary": "s"}
+        ),
+        stop("tool_use"),
+    ]
+    passed = events_of(call("POST", "/api/chat", make_token(), {"message": "restart"}))
+    assert passed[-1][1]["awaiting_approval"] is True
+    assert "".join(d["text"] for k, d in passed if k == "token") == "Please approve."
+    assert tf_api.guardrail.calls[-1]["source"] == "OUTPUT"
+
+    tf_api.guardrail.output_response = INTERVENED_R5
+    stopped = events_of(call("POST", "/api/chat", make_token(), {"message": "restart"}))
+    assert "token" not in kinds(stopped)
+    assert stopped[-1] == (
+        "done",
+        {"session_id": stopped[0][1]["session_id"], "awaiting_approval": False},
+    )
+    session_id = stopped[0][1]["session_id"]
+    row = next(r for r in scan(tf_api.dynamodb, "test-Sessions") if r["session_id"] == session_id)
+    assert "pending_action_id" not in row
+    assert pending_row(tf_api, action_id)["status"] == "CANCELLED"
+
+
+def test_resume_turn_is_checked_too(tf_api: SimpleNamespace, make_token: Any) -> None:
+    proposal = actions.request_restart(
+        "tech-1", "ENG-1-07", tf_api.ticket, "frozen", session_id="sess-test"
+    )
+    action_id = proposal["pending_action_id"]
+    tf_api.harness.events = [
+        *tool_use(
+            0, "confirm_with_technician", "tu-2", {"pending_action_id": action_id, "summary": "s"}
+        ),
+        stop("tool_use"),
+    ]
+    session_id = events_of(call("POST", "/api/chat", make_token(), {"message": "restart"}))[0][1][
+        "session_id"
+    ]
+    approve_handler(
+        {"technician_id": "tech-1", "action_id": action_id, "session_id": session_id}, None
+    )
+    tf_api.harness.events = [text(0, "Restarted. Here is a secret."), stop("end_turn")]
+    tf_api.guardrail.output_response = INTERVENED_R5
+    before = len(tf_api.guardrail.calls)
+    events = events_of(
+        call(
+            "POST",
+            "/api/chat/resume",
+            make_token(),
+            {"session_id": session_id, "action_id": action_id},
+        )
+    )
+    assert [c["source"] for c in tf_api.guardrail.calls[before:]] == ["OUTPUT"]
+    assert kinds(events) == ["session", "refusal", "done"]
+    assert any(
+        r["event"] == "guardrail_refused" and r["tool"] == "resume" for r in audit_rows(tf_api)
+    )
+    # The approved restart is not touched: only a PENDING proposal is cancelled.
+    assert pending_row(tf_api, action_id)["status"] == "APPROVED"
+
+
+def test_unset_provider_checks_output(
+    api: SimpleNamespace, make_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MODEL_PROVIDER")
+    events_of(call("POST", "/api/chat", make_token(), {"message": "hi"}))
+    assert [c["source"] for c in api.guardrail.calls] == ["INPUT", "OUTPUT"]
+
+
+def test_content_filtered_cancels_the_proposal_and_audits(
+    api: SimpleNamespace, make_token: Any
+) -> None:
+    proposal = actions.request_restart(
+        "tech-1", "ENG-1-07", api.ticket, "frozen", session_id="sess-test"
+    )
+    action_id = proposal["pending_action_id"]
+    events = proposal_events(action_id, "ENG-1-07", "x")
+    api.harness.events = [*events[:-1], stop("content_filtered")]
+    api.guardrail.output_response = INTERVENED_R5
+    out = events_of(call("POST", "/api/chat", make_token(), {"message": "restart"}))
+    assert next(d for k, d in out if k == "refusal")["rule"] == "R5"
+    assert pending_row(api, action_id)["status"] == "CANCELLED"
+    assert any(r["event"] == "guardrail_refused" for r in audit_rows(api))
