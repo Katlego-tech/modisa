@@ -200,6 +200,7 @@ class HarnessStack(Stack):
             timeout_seconds=definition["timeoutSeconds"],
             tags=[CfnTag(key="project", value="modisa")],
         )
+        self.harness = harness
         harness.node.add_dependency(policy)
         CfnOutput(self, "HarnessArn", value=harness.attr_arn)
         CfnOutput(self, "HarnessId", value=harness.attr_harness_id)

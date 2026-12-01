@@ -11,6 +11,7 @@ its stack. The Function URL returns no data.
 # (jsii stubs differ from IPrincipal/IRole only in parameter names)
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,8 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
 from constructs import Construct
 
+from infra.stacks.api_stack import InvokeApi
+
 CODE_DIR = Path(__file__).resolve().parent
 MODEL_FUNCTION_NAME = "modisa-standin-model"
 HARNESS_NAME = "modisa_standin"
@@ -29,9 +32,32 @@ GATEWAY_ARN_CONTEXT = "modisa:gatewayArn"
 SYSTEM_PROMPT = "Scripted stand-in wiring check, not a model."
 
 
+API_PREFIX = "modisa-standin-"
+
+
+@dataclass(frozen=True)
+class StandinInputs:
+    """Values read from the deployed stacks at synth time."""
+
+    gateway_arn: str
+    gateway_url: str
+    guardrail_id: str
+    guardrail_arn: str
+    guardrail_version: str
+    user_pool_id: str
+    client_id: str
+    table_names: dict[str, str]
+    approve_function: tuple[str, str]
+    decline_function: tuple[str, str]
+    allowed_origins: list[str]
+
+
 class StandinStack(Stack):
-    def __init__(self, scope: Construct, construct_id: str, *, gateway_arn: str, **kwargs: Any):
+    def __init__(
+        self, scope: Construct, construct_id: str, *, inputs: StandinInputs, **kwargs: Any
+    ) -> None:
         super().__init__(scope, construct_id, **kwargs)
+        gateway_arn = inputs.gateway_arn
         partition, region, account = self.partition, self.region, self.account
 
         log_group = logs.LogGroup(
@@ -200,3 +226,23 @@ class StandinStack(Stack):
         harness.node.add_dependency(policy)
         CfnOutput(self, "HarnessArn", value=harness.attr_arn)
         CfnOutput(self, "ModelFunctionName", value=model.function_name)
+
+        # The same browser API as the real stack, pointed at the stand-in harness.
+        api = InvokeApi(
+            self,
+            "Invoke",
+            name_prefix=API_PREFIX,
+            harness_arn=harness.attr_arn,
+            harness_name=HARNESS_NAME,
+            gateway_url=inputs.gateway_url,
+            guardrail_id=inputs.guardrail_id,
+            guardrail_arn=inputs.guardrail_arn,
+            guardrail_version=inputs.guardrail_version,
+            user_pool_id=inputs.user_pool_id,
+            client_id=inputs.client_id,
+            table_names=inputs.table_names,
+            approve_function=inputs.approve_function,
+            decline_function=inputs.decline_function,
+            allowed_origins=inputs.allowed_origins,
+        )
+        CfnOutput(self, "StandinInvokeUrl", value=api.url.url)

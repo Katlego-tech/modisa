@@ -10,6 +10,7 @@ from aws_cdk import App, Environment, Tags
 from aws_cdk.aws_lambda import IFunction
 
 from infra.config import STACK_NAMES, TOOL_NAMES, load_context
+from infra.stacks.api_stack import ApiStack
 from infra.stacks.data_stack import DataStack
 from infra.stacks.functions_stack import FunctionsStack
 from infra.stacks.gateway_stack import GatewayStack
@@ -70,7 +71,7 @@ def build_app(app: App | None = None) -> App:
         description="Modisa (synthetic lab fleet): AgentCore gateway with six Lambda tools",
         tool_functions=tool_functions,
     )
-    HarnessStack(
+    harness = HarnessStack(
         app,
         "Harness",
         stack_name=STACK_NAMES["harness"],
@@ -80,6 +81,32 @@ def build_app(app: App | None = None) -> App:
         guardrail=guardrail.guardrail,
         guardrail_version=guardrail.version,
         model_id=app.node.try_get_context("modisa:modelId"),
+    )
+    ApiStack(
+        app,
+        "Api",
+        stack_name=STACK_NAMES["api"],
+        env=env,
+        description="Modisa (synthetic lab fleet): browser API with streaming Function URL",
+        prefix=app.node.try_get_context("modisa:prefix"),
+        harness_arn=harness.harness.attr_arn,
+        harness_name="modisa",
+        gateway_url=gateway.gateway.attr_gateway_url,
+        guardrail_id=guardrail.guardrail.attr_guardrail_id,
+        guardrail_arn=guardrail.guardrail.attr_guardrail_arn,
+        guardrail_version=guardrail.version.attr_version,
+        user_pool_id=identity.user_pool.user_pool_id,
+        client_id=identity.client.user_pool_client_id,
+        table_names={key: table.table_name for key, table in data.tables.items()},
+        approve_function=(
+            functions.functions["approve"].function_name,
+            functions.functions["approve"].function_arn,
+        ),
+        decline_function=(
+            functions.functions["decline"].function_name,
+            functions.functions["decline"].function_arn,
+        ),
+        allowed_origins=list(app.node.try_get_context("modisa:allowedOrigins")),
     )
     return app
 

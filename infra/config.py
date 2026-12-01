@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 CDK_JSON = Path(__file__).with_name("cdk.json")
 
 STACK_NAMES = {
+    "api": "modisa-api",
     "identity": "modisa-identity",
     "data": "modisa-data",
     "functions": "modisa-functions",
@@ -34,7 +36,7 @@ ENDPOINT_NAMES = ("approve", "decline")
 LOOKUP_TOOLS = ("list_my_tickets", "get_ticket", "list_lab_machines", "get_machine_status")
 
 
-def load_context() -> dict[str, str]:
+def load_context() -> dict[str, Any]:
     return json.loads(CDK_JSON.read_text())["context"]
 
 

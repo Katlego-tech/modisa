@@ -12,7 +12,14 @@ from aws_cdk import aws_lambda as lambda_
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-RUNTIME_PACKAGES: tuple[str, ...] = ("PyJWT==2.15.1", "cryptography==50.0.2")
+# The managed runtime's own boto3 predates parts of the InvokeHarness request (it rejected the
+# per-invocation tools with ParamValidationError), so the project's pinned boto3 is bundled too.
+RUNTIME_PACKAGES: tuple[str, ...] = (
+    "PyJWT==2.15.1",
+    "cryptography==50.0.2",
+    "boto3==1.44.15",
+    "botocore==1.44.15",
+)
 PACKAGE_DIRS = ("agent", "functions")
 
 
